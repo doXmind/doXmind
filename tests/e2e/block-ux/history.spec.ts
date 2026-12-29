@@ -61,15 +61,9 @@ const INTERLEAVED = `${RUN.slice(0, -1)}${SECOND_RUN}${RUN.slice(-1)}`;
  * a character whose insertion changes what kind of Block it is — its own history checkpoint, which
  * would hide the run folding this section is about. Their history is still covered per kind by the
  * structural Duplicate and Delete tests further down.
- *
- * The toggle is out for a different and known reason: its whole `<summary>` is the disclosure
- * control, so pressing its text opens and closes the toggle instead of activating the Block and no
- * editing surface ever appears. That is an activation defect, owned and reported by selection.spec.ts
- * and activation.spec.ts; repeating it here would only duplicate the finding.
  */
 const TYPING_FIXTURES = KIND_FIXTURES.filter(
-  (candidate): candidate is AnchoredFixture =>
-    candidate.word !== null && candidate.kind !== "toggle"
+  (candidate): candidate is AnchoredFixture => candidate.word !== null
 );
 
 /** Kinds that offer inline formatting and a structural Enter — the ones with a text projection. */

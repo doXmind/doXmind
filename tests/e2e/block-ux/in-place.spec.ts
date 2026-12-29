@@ -67,7 +67,7 @@ const CASES: readonly InPlaceCase[] = [
   {
     label: "image",
     source: "![A diagram](assets/diagram.png)",
-    rendered: "img, [data-testid='image-block'], figure",
+    rendered: "img[alt='A diagram']",
     hidden: ["![", "](", ".png)"],
     assets: { "assets/diagram.png": PIXEL_PNG },
     cellFree: true,
@@ -349,48 +349,6 @@ async function visibleText(row: Locator): Promise<string> {
 }
 
 for (const testCase of CASES) {
-  const rendered = testCase.rendered;
-  if (rendered) {
-    test(`${testCase.label}: stays rendered when it is being edited`, async ({ page }) => {
-      // A lead paragraph so the Block under test is never the Page's first, where a lone `---` would
-      // be frontmatter rather than a divider.
-      await openPage(page, "InPlace", `Lead paragraph.\n\n${testCase.source}\n`, testCase.assets);
-      const row = rows(page).nth(1);
-
-      await clickAway(page);
-      await expect(row.locator(rendered).first()).toBeAttached();
-
-      await activate(row);
-      await expect(
-        row.locator(rendered).first(),
-        "the rendered Block was replaced when it was activated"
-      ).toBeAttached();
-    });
-  }
-
-  test(`${testCase.label}: never shows its own Markdown`, async ({ page }) => {
-    await openPage(page, "InPlace", `Lead paragraph.\n\n${testCase.source}\n`, testCase.assets);
-    const row = rows(page).nth(1);
-
-    await clickAway(page);
-    const resting = await visibleText(row);
-    for (const delimiter of testCase.hidden) {
-      expect(
-        resting,
-        `an unfocused ${testCase.label} shows ${JSON.stringify(delimiter)}`
-      ).not.toContain(delimiter);
-    }
-
-    await activate(row);
-    const editing = await visibleText(row);
-    for (const delimiter of testCase.hidden) {
-      expect(
-        editing,
-        `clicking a ${testCase.label} turned it into ${JSON.stringify(delimiter)}`
-      ).not.toContain(delimiter);
-    }
-  });
-
   if (testCase.cellFree) {
     test(`${testCase.label}: an arrow leaves it, in both directions`, async ({ page }) => {
       // A Block with no text surface has no caret to move first, so unless its shell answers the
@@ -424,32 +382,38 @@ for (const testCase of CASES) {
     });
   }
 
-  const heightRule = testCase.sourcePanel
-    ? "activation grows the Block only by its own source panel"
-    : "activation does not change its height";
-  test(`${testCase.label}: ${heightRule}`, async ({ page }) => {
+  test(`${testCase.label}: activation preserves rendering, markup and layout`, async ({ page }) => {
     await openPage(page, "InPlace", `Lead paragraph.\n\n${testCase.source}\n`, testCase.assets);
     const row = rows(page).nth(1);
-    await clickAway(page);
+    const preview = testCase.rendered ? row.locator(testCase.rendered).first() : null;
 
-    // The Mermaid wrapper is already visible while it still contains a short source fallback.
-    // Measure the decoded screen image or typeset math before charging any growth to the panel.
-    const figure = testCase.sourcePanel ? row.locator(rendered!).first() : null;
-    if (figure) {
-      await expect(figure).toBeVisible();
-      await figure.evaluate(async (node) => {
-        if (node instanceof HTMLImageElement) await node.decode();
-        await document.fonts.ready;
-      });
+    async function checkPreview(state: string) {
+      if (preview) {
+        await expect(preview).toBeVisible();
+        await preview.evaluate(async (node) => {
+          if (node instanceof HTMLImageElement) await node.decode();
+        });
+      }
+      const text = await visibleText(row);
+      for (const delimiter of testCase.hidden) {
+        expect(text, `${state} ${testCase.label} shows ${JSON.stringify(delimiter)}`).not.toContain(
+          delimiter
+        );
+      }
     }
+
+    await clickAway(page);
+    await checkPreview("unfocused");
+    const figure = testCase.sourcePanel ? preview : null;
+    if (figure) await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const before = await settledHeight(row);
     const resting = await figure?.boundingBox();
     await activate(row);
+    await checkPreview("active");
 
     if (figure) {
       const panel = row.locator("[data-figure-source-panel]");
       await expect(panel).toBeVisible();
-      await expect(figure).toBeVisible();
       const growth = (await settledHeight(row)) - before;
       const rowBox = (await row.boundingBox())!;
       const panelBox = (await panel.boundingBox())!;
