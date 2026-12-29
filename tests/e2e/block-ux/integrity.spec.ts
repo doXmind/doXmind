@@ -71,21 +71,6 @@ async function readSourceAfterEdit(opened: OpenedPage, before: string): Promise<
 }
 
 /**
- * Put a Block into its editing surface, choosing a gesture the kind can actually honour.
- *
- * Every kind but one activates from a press on its own glyphs. A toggle's whole `<summary>` is the
- * disclosure control and stops the press before it reaches the row, so a pointer cannot activate one
- * at all — a defect asserted once, on purpose, in selection.spec.ts. Re-reporting it in eighteen
- * integrity tests would say nothing new, and the row's own Enter reaches the same editing surface, so
- * the toggle is activated from the keyboard here. This dimension is about the bytes, not about which
- * gesture opens the Block.
- */
-async function activateForEditing(row: Locator, kind: string): Promise<void> {
-  void kind;
-  await activate(row);
-}
-
-/**
  * Move the caret inside the active surface without changing a character.
  *
  * Arrow keys are the cheapest gesture that proves the surface is live: they run the row's key
@@ -118,7 +103,7 @@ for (const fixture of KIND_FIXTURES) {
     await row.hover();
     await expect(gutter(row)).toHaveCSS("opacity", "1");
 
-    await activateForEditing(row, fixture.kind);
+    await activate(row);
     // A divider is selected rather than edited: it renders a focusable shell so the Block still
     // answers Escape and Backspace, but there is no caret in it and there should not be.
     if (fixture.textSurface !== false) await moveCaretWithin(page, row);
@@ -150,7 +135,7 @@ for (const fixture of KIND_FIXTURES.filter((candidate) => candidate.textSurface 
     const source = `${fixture.source}\n`;
     const opened = await openPage(page, `Round trip ${fixture.label}`, source);
     const row = rows(page).first();
-    await activateForEditing(row, fixture.kind);
+    await activate(row);
 
     const editor = row.locator("[data-native-block-editor]").first();
     await expect(editor, "activation did not put the caret in the Block").toBeFocused();
@@ -214,7 +199,7 @@ test("a ragged pipe table with bare edges and an escaped pipe survives activatio
   await expect(rows(page)).toHaveCount(1);
   await expect(row).toHaveAttribute("data-block-kind", "table");
 
-  await activateForEditing(row, "table");
+  await activate(row);
   await moveCaretWithin(page, row);
   await clickAway(page);
 
@@ -239,7 +224,7 @@ test("setext headings stay exactly as written, and are headings", async ({ page 
   await expect(rows(page).nth(1)).toHaveAttribute("data-block-level", "2");
 
   const row = rows(page).first();
-  await activateForEditing(row, "heading");
+  await activate(row);
   await expect(row.locator("[data-native-block-editor]").first()).toHaveValue(
     "Setext title\n============"
   );
@@ -265,7 +250,7 @@ test("a list with irregular indentation keeps every one of its own spaces", asyn
   ]);
 
   const row = rowWith(page, "three");
-  await activateForEditing(row, "bullet_list_item");
+  await activate(row);
   await moveCaretWithin(page, row);
   await clickAway(page);
 
@@ -280,7 +265,7 @@ test("a CRLF document is not converted to LF by being opened and activated", asy
   expect(await kindsInOrder(page)).toEqual(["heading", "paragraph"]);
 
   const row = rowWith(page, "Paragraph on CRLF lines.");
-  await activateForEditing(row, "paragraph");
+  await activate(row);
   await moveCaretWithin(page, row);
   await clickAway(page);
 
@@ -300,7 +285,7 @@ test("editing one line of a CRLF Block leaves the other lines' CRLF endings alon
   await expect(rows(page)).toHaveCount(1);
   await expect(row).toHaveAttribute("data-block-kind", "fenced_code");
 
-  await activateForEditing(row, "fenced_code");
+  await activate(row);
   const editor = row.locator("[data-native-block-editor]").first();
   await expect(editor).toBeFocused();
   await page.keyboard.type("z");
@@ -326,7 +311,7 @@ test("a fenced code Block whose content is Markdown stays one Block", async ({ p
   await expect(rows(page)).toHaveCount(1);
   await expect(row).toHaveAttribute("data-block-kind", "fenced_code");
 
-  await activateForEditing(row, "fenced_code");
+  await activate(row);
   // The payload projection hides the fence lines, so the surface holds the sample verbatim and
   // nothing else — including its blank lines, which a trimming editor would eat.
   await expect(row.locator("[data-native-block-editor]").first()).toHaveValue(
@@ -348,7 +333,7 @@ test("an unbreakable 200-character token is stored whole", async ({ page }) => {
   const row = rows(page).first();
   await expect(row).toHaveAttribute("data-block-kind", "paragraph");
 
-  await activateForEditing(row, "paragraph");
+  await activate(row);
   await expect(row.locator("[data-native-block-editor]").first()).toHaveValue(
     `Paragraph with ${token} inside.`
   );
@@ -389,7 +374,7 @@ test("frontmatter is not a Block and is untouched by reading the Page", async ({
   const row = rows(page).first();
   await expect(row).toHaveAttribute("data-block-kind", "paragraph");
 
-  await activateForEditing(row, "paragraph");
+  await activate(row);
   await moveCaretWithin(page, row);
   await clickAway(page);
 
@@ -402,7 +387,7 @@ test("a Block edit rewrites the body and returns the frontmatter byte-for-byte",
   const source = `${FRONTMATTER}Body paragraph with words.\n`;
   const opened = await openPage(page, "Bytes frontmatter save", source);
   const row = rows(page).first();
-  await activateForEditing(row, "paragraph");
+  await activate(row);
   await expect(row.locator("[data-native-block-editor]").first()).toBeFocused();
   await page.keyboard.type("z");
 
@@ -453,7 +438,7 @@ for (const unsupported of UNSUPPORTED_SOURCES) {
       .evaluate((el) => el.textContent);
     expect(previewed, "the unsupported preview is not the Block's own source").toBe(raw);
 
-    await activateForEditing(row, "unsupported");
+    await activate(row);
     await expect(row.locator("[data-native-block-editor]").first()).toHaveValue(raw);
     await moveCaretWithin(page, row);
     await clickAway(page);

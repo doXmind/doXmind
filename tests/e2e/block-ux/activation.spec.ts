@@ -208,11 +208,6 @@ test("hovering anywhere across a row reveals its controls, gutter and spacing st
  * of the Block's own text and pushes the caret earlier than the press. And for a source-only kind
  * the surface holds the Block's syntax as well as its payload, so the offset the preview yields has
  * to be mapped forward past that syntax rather than used as-is.
- *
- * A toggle fails earlier than either: its `<summary>` calls `event.stopPropagation()`, so the row's
- * `onClick` never runs and `activate` times out waiting for `data-active`. Pressing the title of a
- * Block is how a user asks to edit it, so that is asserted as the caret test it is rather than
- * excused.
  */
 for (const fixture of KIND_FIXTURES) {
   // A divider renders an `<hr>` and an equation renders KaTeX, so neither has rendered characters a
@@ -324,14 +319,6 @@ for (const fixture of KIND_FIXTURES) {
 }
 
 for (const fixture of KIND_FIXTURES) {
-  // A toggle's `<summary>` stops the click propagating (markdown-block-row.tsx, the toggle arm of
-  // BlockPreview) so the disclosure can own its own gesture. `<details>` without `open` starts
-  // closed, so that summary is the whole of the toggle's visible text and there is nowhere else on
-  // the Block a pointer could aim instead — the Block cannot be activated by pointer at all. That is
-  // asserted once, in the press-point test above; repeating the same failure through every test that
-  // only needs an active Block as a precondition would report one product fact five times.
-  if (fixture.kind === "toggle") continue;
-
   test(`${fixture.label}: pressing the margin releases the caret and edits nothing`, async ({
     page,
   }) => {
@@ -390,8 +377,6 @@ test("activating a Block releases the previous one, so exactly one surface is ev
 
   let previous: Locator | null = null;
   for (let index = 0; index < kinds.length; index += 1) {
-    // A toggle cannot be activated by pointer at all; see the note above the release tests.
-    if (kinds[index] === "toggle") continue;
     const row = rows(page).nth(index);
     await activate(row);
     if (previous) await expect(previous).toHaveAttribute("data-active", "false");

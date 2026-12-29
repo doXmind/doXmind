@@ -89,17 +89,9 @@ const EDITOR_ANCHORS: Readonly<Record<string, string | undefined>> = { equation:
 
 /**
  * Every kind this dimension can be measured on, with the anchor the caret is placed after.
- *
- * Two kinds are left out, and neither omission is about IME:
- *   divider  - projects no text at all, so there is no position "in text" to compose at; appending to
- *              `---` measures reclassification instead.
- *   toggle   - pressing its `<summary>` opens the disclosure rather than activating the Block, so no
- *              editing surface ever appears. That defect is already asserted once in selection.spec.ts
- *              and re-reporting it here would bury the IME findings under it.
  */
 const IME_TARGETS: readonly { fixture: KindFixture; anchor: string }[] = KIND_FIXTURES.flatMap(
   (fixture) => {
-    if (fixture.label === "divider" || fixture.label === "toggle") return [];
     const anchor = EDITOR_ANCHORS[fixture.label] ?? fixture.word;
     return anchor ? [{ fixture, anchor }] : [];
   }
