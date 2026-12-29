@@ -68,7 +68,13 @@ jobs:
       - run: python -m pip install -r server/requirements.txt
       # `--only-shell` fetches the headless shell instead of the full headed Chromium; the suite
       # never runs headed. `--with-deps` stays — the system libraries are still needed.
-      - run: npx playwright install --with-deps --only-shell chromium
+      - name: Install headless Chromium and system libraries
+        timeout-minutes: 7
+        run: |
+          if ! timeout --kill-after=15s 3m npx playwright install --with-deps --only-shell chromium; then
+            echo "::warning::Chromium setup failed or timed out. Retrying installation once."
+            npx playwright install --with-deps --only-shell chromium
+          fi
       - run: npm run test:e2e -- --shard=${{ matrix.shard }}/4
         env:
           DOXMIND_PYTHON: python
