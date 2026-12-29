@@ -44,6 +44,13 @@ describe("searchQuickSwitcherFiles", () => {
     ]);
   });
 
+  it("prefers an exact title to a recent prefix, keeping recent order for equal matches", () => {
+    const prefix = page("Roadmap archive", "Roadmap archive.md");
+    const candidates = [prefix, files[1], files[0]];
+    expect(searchQuickSwitcherFiles(candidates, "roadmap")).toEqual([files[1], files[0], prefix]);
+    expect(searchQuickSwitcherFiles(candidates, "road")).toEqual(candidates);
+  });
+
   it("matches word initials and a subsequence, like the slash menu", () => {
     expect(searchQuickSwitcherFiles(files, "rn")[0]?.name).toBe("Retro notes");
     expect(searchQuickSwitcherFiles(files, "rtro")[0]?.name).toBe("Retro notes");

@@ -31,12 +31,13 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { ThemePickerPanel } from "@/components/shared/shared-theme-toggle";
-import { cn, formatShortcut } from "@/lib/utils";
+import { cn, formatShortcut, isMacPlatform } from "@/lib/utils";
+import { formatBinding, viewReferencesCommand } from "@/lib/commands";
+import { bindingFor, useHotkeysStore } from "@/stores/hotkeys-store";
 import { useTranslations } from "next-intl";
 import { notify } from "@/lib/notifications";
 import { useLayoutStore } from "@/stores/layout-store";
 import { useFileStore } from "@/stores/file-store";
-import { PageReferences } from "./page-references";
 import { useEditorStore } from "@/stores/editor-store";
 import { pendingEditorIds, useEditorRefStore } from "@/stores/editor-ref-store";
 import { Modal, ModalHeader, ModalFooter } from "@/components/ui/modal";
@@ -79,9 +80,7 @@ export function UnifiedHeader() {
   const closeOtherTabs = useFileStore((s) => s.closeOtherTabs);
   const closeAllTabs = useFileStore((s) => s.closeAllTabs);
   const openTarget = useFileStore((s) => s.openTarget);
-  const [referencePage, setReferencePage] = useState<string | null>(null);
-  const rootPath = useFileStore((s) => s.rootPath);
-  useEffect(() => setReferencePage(null), [currentFileId, rootPath]);
+  const referenceBinding = useHotkeysStore((s) => bindingFor(viewReferencesCommand, s.overrides));
   const closeTab = useFileStore((s) => s.closeTab);
   // Hide the sidebar toggle on the welcome screen — there's nothing to show.
   const hasOpenTarget = openTarget !== "none";
@@ -587,9 +586,14 @@ export function UnifiedHeader() {
                     </span>
                   </DropdownMenuItem>
                   {openTarget === "folder" && currentFile?.storageHandle?.relPath && (
-                    <DropdownMenuItem onClick={() => setReferencePage(currentFile.id)}>
+                    <DropdownMenuItem onClick={() => viewReferencesCommand.run()}>
                       <Link2 className="mr-2 h-4 w-4" />
-                      {t("viewReferences")}
+                      <span>{t("viewReferences")}</span>
+                      {referenceBinding && (
+                        <span aria-hidden className="ml-auto text-xs text-muted-foreground">
+                          {formatBinding(referenceBinding, isMacPlatform())}
+                        </span>
+                      )}
                     </DropdownMenuItem>
                   )}
 
@@ -618,13 +622,6 @@ export function UnifiedHeader() {
           </div>
         </div>
       </header>
-      {referencePage && currentFileId === referencePage && rootPath && (
-        <PageReferences
-          root={rootPath}
-          pageId={referencePage}
-          onClose={() => setReferencePage(null)}
-        />
-      )}
 
       <Modal open={!!closeRequestId} onClose={() => setCloseRequestId(null)}>
         <ModalHeader onClose={() => setCloseRequestId(null)}>{t("closeUnsavedTitle")}</ModalHeader>

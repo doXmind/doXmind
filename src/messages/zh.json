@@ -57,6 +57,7 @@
     "commandPalette": "命令面板",
     "quickSwitcher": "快速切换",
     "searchWorkspace": "搜索此工作区",
+    "viewReferences": "查看引用来源",
     "findInPage": "在页面中查找",
     "findAndReplace": "查找和替换",
     "foldAll": "折叠全部分节",
@@ -73,6 +74,9 @@
     "referenceStale": "此引用已变化或无法核实。请重新打开“查看引用来源”刷新结果。",
     "noReferences": "还没有其他已保存的页面链接到这里。",
     "referenceTitle": "来自已保存页面的引用",
+    "referenceFilter": "按文件名或上下文筛选",
+    "referenceCount": "{count} 行",
+    "referenceNoMatches": "没有符合条件的引用。",
     "saved": "已保存",
     "saving": "保存中...",
     "closeSaveTimeout": "保存用时较长，窗口已保持打开。请确认保存状态后再关闭。",
@@ -436,6 +440,7 @@
     "blockMenu": "块菜单"
   },
   "quickSwitcher": {
+    "or": "或",
     "searchPlaceholder": "查找或新建页面…",
     "createNote": "新建“{name}”",
     "open": "打开",
@@ -444,10 +449,6 @@
     "current": "当前",
     "quickFileSwitcher": "快速文件切换",
     "recentFilesLabel": "最近文件",
-    "navigate": "导航",
-    "justNow": "刚刚",
-    "minutesAgo": "{count}分钟前",
-    "hoursAgo": "{count}小时前",
-    "daysAgo": "{count}天前"
+    "navigate": "导航"
   }
 }

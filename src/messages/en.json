@@ -57,6 +57,7 @@
     "commandPalette": "Command palette",
     "quickSwitcher": "Quick switcher",
     "searchWorkspace": "Search this workspace",
+    "viewReferences": "View references",
     "findInPage": "Find in Page",
     "findAndReplace": "Find and replace",
     "foldAll": "Fold all sections",
@@ -73,6 +74,9 @@
     "referenceStale": "This reference changed or could not be verified. Reopen View references to refresh.",
     "noReferences": "No other saved Pages link here.",
     "referenceTitle": "Links from saved Pages",
+    "referenceFilter": "Filter by file name or context",
+    "referenceCount": "{count, plural, one {# line} other {# lines}}",
+    "referenceNoMatches": "No matching references.",
     "saved": "Saved",
     "saving": "Saving...",
     "closeSaveTimeout": "The save is taking longer than expected. This window stayed open. Check the save status, then close it again.",
@@ -436,6 +440,7 @@
     "blockMenu": "Block menu"
   },
   "quickSwitcher": {
+    "or": "or",
     "searchPlaceholder": "Find or create a Page…",
     "createNote": "Create “{name}”",
     "open": "open",
@@ -444,10 +449,6 @@
     "current": "Current",
     "quickFileSwitcher": "Quick file switcher",
     "recentFilesLabel": "Recent files",
-    "navigate": "navigate",
-    "justNow": "Just now",
-    "minutesAgo": "{count}m ago",
-    "hoursAgo": "{count}h ago",
-    "daysAgo": "{count}d ago"
+    "navigate": "navigate"
   }
 }

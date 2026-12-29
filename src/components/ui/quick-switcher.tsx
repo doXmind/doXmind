@@ -10,12 +10,14 @@ import { navigateToEditorFile } from "@/lib/editor-navigation";
 import { createPageForContext } from "@/lib/new-page";
 import {
   duplicateNames,
-  quickSwitcherFolder,
+  orderQuickSwitcherFiles,
   searchQuickSwitcherFiles,
 } from "@/lib/quick-switcher-search";
 import { notify } from "@/lib/notifications";
 import { storeLogger } from "@/lib/logger";
-import { useFileStore } from "@/stores/file-store";
+import { useFileStore, type FileItem } from "@/stores/file-store";
+import { useRecentPages } from "@/stores/recent-pages";
+import { usePageSessionStore } from "@/stores/page-session-store";
 import { useLayoutStore } from "@/stores/layout-store";
 
 const MAX_RESULTS = 20;
@@ -30,31 +32,39 @@ export function QuickSwitcher() {
 
 function QuickSwitcherContent() {
   const [query, setQuery] = React.useState("");
-  const [selectedIndex, setSelectedIndex] = React.useState(0);
+  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const previousFocus = React.useRef<HTMLElement | null>(null);
+  const previousSelection = React.useRef<Range | null>(null);
+  const composing = React.useRef(false);
+  const listId = React.useId();
   const listRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   const files = useFileStore((s) => s.files);
+  const root = useFileStore((s) => (s.openTarget === "folder" ? s.rootPath : null));
+  const history = useRecentPages((s) => s.pages);
   const currentFileId = useFileStore((s) => s.currentFileId);
   const setQuickSwitcherOpen = useLayoutStore((s) => s.setQuickSwitcherOpen);
   const t = useTranslations("quickSwitcher");
+  const home = useTranslations("workspaceHome");
 
-  // Most-recently-used order is what the list falls back to before a query narrows it.
-  const recentFiles = React.useMemo(() => {
-    const ordered = files
-      .filter((f) => !f.isFolder && !f.isAsset)
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    const current = ordered.find((f) => f.id === currentFileId);
-    const others = ordered.filter((f) => f.id !== currentFileId);
-    return current ? [current, ...others] : ordered;
-  }, [files, currentFileId]);
-
-  const results = React.useMemo(
-    () => searchQuickSwitcherFiles(recentFiles, query).slice(0, MAX_RESULTS),
-    [recentFiles, query]
+  const recent = React.useMemo(() => history.filter((page) => page.root === root), [history, root]);
+  const ordered = React.useMemo(
+    () =>
+      orderQuickSwitcherFiles(
+        files,
+        currentFileId,
+        recent.map((page) => page.path)
+      ),
+    [files, currentFileId, recent]
   );
 
-  const repeated = React.useMemo(() => duplicateNames(results), [results]);
+  const results = React.useMemo(
+    () => searchQuickSwitcherFiles(ordered, query).slice(0, MAX_RESULTS),
+    [ordered, query]
+  );
+
+  const repeated = React.useMemo(() => duplicateNames(ordered), [ordered]);
 
   const trimmedQuery = query.trim();
   // Offer creation only when nothing matched: a query that found its Page should not push a
@@ -62,27 +72,50 @@ function QuickSwitcherContent() {
   const canCreate = trimmedQuery.length > 0 && results.length === 0;
   const rowCount = results.length + (canCreate ? 1 : 0);
 
-  // With no query the previous Page is preselected, so ⌘O ↵ is a back-and-forth between two
-  // Pages. Once the user types, the best match leads.
-  React.useEffect(() => {
-    setSelectedIndex(trimmedQuery ? 0 : results.length > 1 ? 1 : 0);
-    // `results.length` rather than `results`: a scan that returns the same list must not move
-    // the caret out from under the user mid-keystroke.
-  }, [trimmedQuery, results.length]);
+  // Keep explicit keyboard selection attached to its file during workspace refreshes.
+  const chosen = selectedId === null ? -1 : results.findIndex((file) => file.id === selectedId);
+  const skipCurrent = !trimmedQuery && results.length > 1 && results[0].id === currentFileId;
+  const selectedIndex = chosen >= 0 ? chosen : skipCurrent ? 1 : 0;
 
-  // No `mounted` gate: this component is `import()`ed from an effect and can only mount in a
-  // browser. Gating the portal made this focus a race the user lost silently — the dialog opened
-  // with the caret still in the Page, and their typing went into the Markdown.
-  React.useEffect(() => {
-    if (window.innerWidth >= 768) inputRef.current?.focus();
+  React.useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== inputRef.current) {
+      previousFocus.current = active;
+      const selection = document.getSelection();
+      if (active.hasAttribute("contenteditable") && selection?.rangeCount) {
+        previousSelection.current = selection.getRangeAt(0).cloneRange();
+      }
+    }
+    inputRef.current?.focus();
   }, []);
 
+  const dismiss = React.useCallback(() => {
+    setQuickSwitcherOpen(false);
+    const active = previousFocus.current;
+    if (!active?.isConnected) return;
+    active.focus({ preventScroll: true });
+    const range = previousSelection.current;
+    if (range && active.contains(range.commonAncestorContainer)) {
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
+  }, [setQuickSwitcherOpen]);
+
   const openFile = React.useCallback(
-    (fileId: string) => {
-      navigateToEditorFile(fileId);
-      setQuickSwitcherOpen(false);
+    async (file: FileItem) => {
+      const current = file.id === currentFileId;
+      if (current) dismiss();
+      else setQuickSwitcherOpen(false);
+      // Reselecting the current Page still cancels any older navigation awaiting a save.
+      if (!(await navigateToEditorFile(file.id)) || current) return;
+      const location = recent.find((page) => page.path === file.storageHandle?.relPath);
+      const state = useFileStore.getState();
+      if (location && state.rootPath === root && state.currentFileId === file.id) {
+        usePageSessionStore.getState().requestReveal(file.id, location.line, location.column);
+      }
     },
-    [setQuickSwitcherOpen]
+    [currentFileId, dismiss, recent, root, setQuickSwitcherOpen]
   );
 
   const createAndOpen = React.useCallback(
@@ -106,25 +139,26 @@ function QuickSwitcherContent() {
         return;
       }
       const file = results[index];
-      if (file) openFile(file.id);
+      if (file) void openFile(file);
     },
     [canCreate, results, trimmedQuery, createAndOpen, openFile]
   );
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      setQuickSwitcherOpen(false);
+      event.stopPropagation();
+      dismiss();
       return;
     }
-    if (event.key === "Tab" || event.key === "ArrowDown") {
+    if (event.key === "Tab" || event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      setSelectedIndex((prev) => (rowCount ? (prev + 1) % rowCount : 0));
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setSelectedIndex((prev) => (rowCount ? (prev - 1 + rowCount) % rowCount : 0));
+      const backwards = event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey);
+      if (rowCount) {
+        const index = (selectedIndex + (backwards ? -1 : 1) + rowCount) % rowCount;
+        setSelectedId(results[index]?.id ?? null);
+      }
       return;
     }
     if (event.key === "Enter") {
@@ -139,25 +173,8 @@ function QuickSwitcherContent() {
     });
   }, [selectedIndex, rowCount]);
 
-  const formatRelativeTime = (dateStr: string) => {
-    const date = new Date(dateStr);
-    const diffMs = Date.now() - date.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMs / 3600000);
-    const diffDays = Math.floor(diffMs / 86400000);
-
-    if (diffMins < 1) return t("justNow");
-    if (diffMins < 60) return t("minutesAgo", { count: diffMins });
-    if (diffHours < 24) return t("hoursAgo", { count: diffHours });
-    if (diffDays < 7) return t("daysAgo", { count: diffDays });
-    return date.toLocaleDateString();
-  };
-
   return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh]"
-      onClick={() => setQuickSwitcherOpen(false)}
-    >
+    <div className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh]" onClick={dismiss}>
       <div className="absolute inset-0 bg-background/60 backdrop-blur-sm" aria-hidden="true" />
 
       <div
@@ -171,7 +188,6 @@ function QuickSwitcherContent() {
           "relative z-50 w-full max-w-lg",
           MENU_PANEL_CLASS,
           "p-0",
-          "animate-in fade-in-0 zoom-in-95 slide-in-from-top-2",
           "overflow-hidden",
           "mx-4 md:mx-0"
         )}
@@ -183,7 +199,20 @@ function QuickSwitcherContent() {
           <input
             ref={inputRef}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            role="combobox"
+            aria-controls={listId}
+            aria-expanded="true"
+            aria-activedescendant={rowCount ? `${listId}-${selectedIndex}` : undefined}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setSelectedId(null);
+            }}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={() => {
+              composing.current = false;
+            }}
             onKeyDown={handleKeyDown}
             placeholder={t("searchPlaceholder")}
             aria-label={t("searchPlaceholder")}
@@ -193,6 +222,7 @@ function QuickSwitcherContent() {
 
         <div
           ref={listRef}
+          id={listId}
           className="max-h-[320px] overflow-y-auto p-1.5"
           role="listbox"
           aria-label={t("recentFilesLabel")}
@@ -205,12 +235,15 @@ function QuickSwitcherContent() {
             <>
               {results.map((file, index) => {
                 const isSelected = index === selectedIndex;
-                const folder = repeated.has(file.name.toLocaleLowerCase())
-                  ? quickSwitcherFolder(file)
-                  : "";
+                const location = recent.find((page) => page.path === file.storageHandle?.relPath);
+                const path = repeated.has(file.name.toLocaleLowerCase())
+                  ? file.storageHandle?.relPath
+                  : undefined;
                 return (
                   <button
                     key={file.id}
+                    id={`${listId}-${index}`}
+                    tabIndex={-1}
                     data-index={index}
                     role="option"
                     aria-selected={isSelected}
@@ -222,16 +255,19 @@ function QuickSwitcherContent() {
                         ? "bg-accent text-accent-foreground"
                         : "text-foreground hover:bg-accent"
                     )}
-                    onClick={() => openFile(file.id)}
-                    onMouseEnter={() => setSelectedIndex(index)}
+                    onClick={() => void openFile(file)}
+                    onMouseMove={() => setSelectedId(file.id)}
                   >
                     <FileText className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate text-left">{file.name}</span>
                     {/* Only when the name alone is ambiguous — an always-on path turns the list
                         into a wall of directories. */}
-                    {folder && (
-                      <span className="min-w-0 max-w-[45%] flex-shrink truncate text-xs text-muted-foreground">
-                        {folder}
+                    {path && (
+                      <span
+                        title={path}
+                        className="min-w-0 max-w-[45%] flex-shrink truncate text-xs text-muted-foreground"
+                      >
+                        {path}
                       </span>
                     )}
                     {file.id === currentFileId && (
@@ -239,14 +275,18 @@ function QuickSwitcherContent() {
                         {t("current")}
                       </span>
                     )}
-                    <span className="flex-shrink-0 text-xs text-muted-foreground">
-                      {formatRelativeTime(file.updatedAt)}
-                    </span>
+                    {location && file.id !== currentFileId && (
+                      <span className="flex-shrink-0 text-xs tabular-nums text-muted-foreground">
+                        {home("line", { line: location.line })}
+                      </span>
+                    )}
                   </button>
                 );
               })}
               {canCreate && (
                 <button
+                  id={`${listId}-${results.length}`}
+                  tabIndex={-1}
                   data-index={results.length}
                   role="option"
                   aria-selected={selectedIndex === results.length}
@@ -258,7 +298,6 @@ function QuickSwitcherContent() {
                       : "text-foreground hover:bg-accent"
                   )}
                   onClick={() => void createAndOpen(trimmedQuery)}
-                  onMouseEnter={() => setSelectedIndex(results.length)}
                 >
                   <FilePlus className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1 truncate text-left">
@@ -275,7 +314,7 @@ function QuickSwitcherContent() {
             <kbd className="text-ui-xs mr-1 inline-flex h-4 items-center rounded border border-border bg-muted px-1 font-medium">
               Tab
             </kbd>
-            or
+            {t("or")}
             <kbd className="text-ui-xs mx-1 inline-flex h-4 items-center rounded border border-border bg-muted px-1 font-medium">
               ↑↓
             </kbd>

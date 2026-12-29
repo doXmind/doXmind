@@ -14,6 +14,7 @@ interface ModalProps {
   onClose: () => void;
   children: React.ReactNode;
   className?: string;
+  animateOnMount?: boolean;
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -29,40 +30,28 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(focusableSelectors));
 }
 
-export function Modal({ open, onClose, children, className }: ModalProps) {
-  const [mounted, setMounted] = React.useState(false);
+export function Modal({ open, onClose, children, className, animateOnMount = true }: ModalProps) {
   const modalRef = React.useRef<HTMLDivElement>(null);
   const previousActiveElement = React.useRef<HTMLElement | null>(null);
   const modalIdRef = React.useRef(`modal-title-${Math.random().toString(36).slice(2, 8)}`);
 
-  React.useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  React.useEffect(() => {
-    if (open) {
-      previousActiveElement.current = document.activeElement as HTMLElement;
-
-      requestAnimationFrame(() => {
-        if (modalRef.current) {
-          const focusableElements = getFocusableElements(modalRef.current);
-          if (focusableElements.length > 0) {
-            focusableElements[0].focus();
-          } else {
-            modalRef.current.focus();
-          }
-        }
-      });
-    } else {
-      if (previousActiveElement.current) {
-        previousActiveElement.current.focus();
-      }
+  React.useLayoutEffect(() => {
+    if (!open) {
+      previousActiveElement.current?.focus({ preventScroll: true });
+      previousActiveElement.current = null;
+      return;
     }
+    // The first animation frame can precede the portal. Focus on mount, respecting a child
+    // that already took focus (for example, a filter next to the header close button).
+    const dialog = modalRef.current;
+    if (!dialog || dialog.contains(document.activeElement)) return;
+    previousActiveElement.current = document.activeElement as HTMLElement;
+    (getFocusableElements(dialog)[0] ?? dialog).focus({ preventScroll: true });
   }, [open]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!open || !modalRef.current) return;
+      if (!open || !modalRef.current || e.isComposing || e.keyCode === 229) return;
 
       if (e.key === "Escape") {
         e.preventDefault();
@@ -105,10 +94,10 @@ export function Modal({ open, onClose, children, className }: ModalProps) {
     };
   }, [open, onClose]);
 
-  if (!mounted) return null;
+  if (typeof document === "undefined") return null;
 
   return createPortal(
-    <AnimatePresence>
+    <AnimatePresence initial={animateOnMount}>
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
           <motion.div

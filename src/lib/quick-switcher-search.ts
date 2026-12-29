@@ -1,6 +1,25 @@
 import type { FileItem } from "@/types";
 import { SCORE_PREFIX, scoreFuzzyText } from "@/lib/fuzzy-match";
 
+/** Use only the live file list. Visits rank its entries but can never introduce another path.
+ * Scan timestamps describe the scan itself, so keep workspace order for unvisited files. */
+export function orderQuickSwitcherFiles(
+  files: readonly FileItem[],
+  currentId: string | null,
+  recentPaths: readonly string[]
+): FileItem[] {
+  const ranks = new Map(recentPaths.map((path, index) => [path, index + 1]));
+  const recent: FileItem[] = [];
+  const rest: FileItem[] = [];
+  for (const file of files) {
+    if (file.isFolder || file.isAsset) continue;
+    const rank = file.id === currentId ? 0 : ranks.get(file.storageHandle?.relPath ?? "");
+    if (rank === undefined) rest.push(file);
+    else recent[rank] = file;
+  }
+  return recent.filter(Boolean).concat(rest);
+}
+
 /** A Page's containing folder, shown only when its name alone would be ambiguous. */
 export function quickSwitcherFolder(file: FileItem): string {
   const path = file.storageHandle?.relPath ?? file.storageHandle?.path ?? "";
@@ -41,7 +60,9 @@ export function searchQuickSwitcherFiles(
 }
 
 function scoreQuickSwitcherFile(file: FileItem, query: string): number {
-  const name = scoreFuzzyText(file.name.toLocaleLowerCase(), query);
+  const title = file.name.toLocaleLowerCase();
+  if (title === query) return SCORE_PREFIX + 1;
+  const name = scoreFuzzyText(title, query);
   if (name === SCORE_PREFIX) return name;
   // A path hit is real but weaker than the filename's: typing `roadmap` should not rank every
   // Page inside a `roadmap/` folder above the Page actually called Roadmap.

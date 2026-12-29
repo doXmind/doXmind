@@ -8,6 +8,7 @@
 
 type EventMap = {
   "storage:changed": void;
+  "page:references": string;
 };
 
 type Callback<T> = T extends void ? () => void : (data: T) => void;

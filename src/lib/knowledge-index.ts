@@ -92,6 +92,8 @@ export interface PageReference {
   path: string;
   revision: string | null;
   line: number;
+  /** Zero-based UTF-16 offset of the first matching link on the body line. */
+  column: number;
   excerpt: string;
 }
 
@@ -118,15 +120,13 @@ export async function findPageReferences(
     let start = 0;
     let lastLine = 0;
     for (const { range } of links) {
-      const preceding = source.markdown.slice(start, range.from);
-      line += preceding.split(/\r\n|\r|\n/).length - 1;
+      const preceding = source.markdown.slice(start, range.from).split(/\r\n|\r|\n/);
+      line += preceding.length - 1;
       start = range.from;
       if (lastLine === line) continue;
       lastLine = line;
-      const before = source.markdown
-        .slice(Math.max(0, start - 90), start)
-        .split(/[\r\n]/)
-        .at(-1);
+      const prefix = preceding[preceding.length - 1];
+      const before = prefix.slice(-90);
       const after = source.markdown.slice(start, start + 150).split(/[\r\n]/, 1)[0];
       const excerpt = `${before}${after}`.trim();
       references.push({
@@ -134,6 +134,7 @@ export async function findPageReferences(
         path: source.page.path,
         revision: source.catalogPage.revision,
         line,
+        column: prefix.length,
         excerpt,
       });
     }

@@ -2,7 +2,12 @@
 
 import * as React from "react";
 import { useTranslations } from "next-intl";
-import { WORKSPACE_COMMANDS, formatBinding } from "@/lib/commands";
+import {
+  WORKSPACE_COMMANDS,
+  formatBinding,
+  referencePageId,
+  viewReferencesCommand,
+} from "@/lib/commands";
 import { bindingFor, useHotkeysStore } from "@/stores/hotkeys-store";
 import { createPortal } from "react-dom";
 import { ArrowRight, FilePlus, FileText, Keyboard, Palette, Search, X } from "lucide-react";
@@ -59,13 +64,16 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
   const listRef = React.useRef<HTMLDivElement>(null);
 
   const files = useFileStore((s) => s.files);
+  const canViewReferences = useFileStore((s) => referencePageId(s) !== null);
   const { currentTheme, toggleBaseMode } = useThemeManager();
 
   // Build commands list
   const commands = React.useMemo<CommandItem[]>(() => {
     // Every registered command, not a hand-kept subset: the palette used to offer five of the
     // roughly forty actions the app could perform, and nothing said which five or why.
-    const baseCommands: CommandItem[] = WORKSPACE_COMMANDS.map((command) => {
+    const baseCommands: CommandItem[] = WORKSPACE_COMMANDS.filter(
+      (command) => command !== viewReferencesCommand || canViewReferences
+    ).map((command) => {
       const binding = bindingFor(command, overrides);
       return {
         id: command.id,
@@ -111,7 +119,17 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
       }));
 
     return [...baseCommands, ...fileCommands];
-  }, [t, tCommands, overrides, isMac, files, onClose, currentTheme.baseMode, toggleBaseMode]);
+  }, [
+    t,
+    tCommands,
+    overrides,
+    isMac,
+    files,
+    canViewReferences,
+    onClose,
+    currentTheme.baseMode,
+    toggleBaseMode,
+  ]);
 
   // Filter commands based on query
   const filteredCommands = React.useMemo(() => {
@@ -176,23 +194,17 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
   const groupedCommands = React.useMemo(() => {
     const groups: Record<string, CommandItem[]> = {};
 
-    // Add search results first (only when query exists)
-    if (query.trim()) {
-      if (searchFileCommands.length > 0) {
-        groups["searchFiles"] = searchFileCommands;
-      }
-    }
-
-    // Then add filtered commands
+    // Enter executes the matching command. Workspace search is a fallback.
     for (const cmd of filteredCommands) {
       if (!groups[cmd.category]) {
         groups[cmd.category] = [];
       }
       groups[cmd.category].push(cmd);
     }
+    if (searchFileCommands.length) groups["searchFiles"] = searchFileCommands;
 
     return groups;
-  }, [filteredCommands, searchFileCommands, query]);
+  }, [filteredCommands, searchFileCommands]);
 
   // Flatten for keyboard navigation
   const flattenedCommands = React.useMemo(() => {
@@ -221,13 +233,16 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
   // the race. Once the palette opened promptly the input took focus 3 times in
   // 10 first-opens. Rendering the portal on the first commit means the ref is
   // live by the time this effect runs: 10/10, with no frame to lose.
-  React.useEffect(() => {
-    setQuery("");
-    setSelectedIndex(0);
+  React.useLayoutEffect(() => {
+    const origin = document.activeElement;
     // Only auto-focus on desktop to avoid keyboard popup on mobile
     if (window.innerWidth >= 768) {
       inputRef.current?.focus();
     }
+    return () => {
+      if (origin instanceof HTMLElement && origin.isConnected)
+        origin.focus({ preventScroll: true });
+    };
   }, []);
 
   // Scroll selected item into view
@@ -240,6 +255,7 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
 
   // Handle keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();
@@ -277,7 +293,10 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
       onClick={handleBackdropClick}
     >
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-background/80 backdrop-blur-sm" aria-hidden="true" />
+      <div
+        className="pointer-events-none absolute inset-0 bg-background/80 backdrop-blur-sm"
+        aria-hidden="true"
+      />
 
       {/* Command palette */}
       <div
@@ -294,7 +313,6 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
           // The menus' 6px lives on this dialog's list instead — the header and
           // footer are full-bleed rows with their own divider.
           "p-0",
-          "animate-in fade-in-0 zoom-in-95 slide-in-from-top-2",
           "overflow-hidden",
           // Mobile: add horizontal margin
           "mx-4 md:mx-0"

@@ -86,7 +86,7 @@ describe("buildKnowledgeIndex", () => {
           {
             ...content(
               source,
-              "Target\r\n\r\nSee [[Target]] now\r\n\r\n`[[Target]]`\r\n\r\n[link](Target.md)"
+              "Target\r\n\r\n👩🏽‍💻 查阅 [[Target]] 或 [[Target]]\r\n\r\n`[[Target]]`\r\n\r\n[link](Target.md)"
             ),
             revision: "r1",
           },
@@ -100,13 +100,15 @@ describe("buildKnowledgeIndex", () => {
         path: "Notes/Source.md",
         revision: "r1",
         line: 3,
-        excerpt: "See [[Target]] now",
+        column: "👩🏽‍💻 查阅 ".length,
+        excerpt: "👩🏽‍💻 查阅 [[Target]] 或 [[Target]]",
       },
       {
         id: "source",
         path: "Notes/Source.md",
         revision: "r1",
         line: 7,
+        column: 0,
         excerpt: "[link](Target.md)",
       },
     ]);

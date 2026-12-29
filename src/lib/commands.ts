@@ -17,6 +17,8 @@ import { useLayoutStore } from "@/stores/layout-store";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
 import { createPageForContext } from "@/lib/new-page";
 import { openTodayDailyNote } from "@/lib/daily-notes";
+import { isMarkdownFile } from "@/lib/document-types";
+import { eventBus } from "@/lib/events";
 
 export type CommandCategory = "file" | "view" | "navigation" | "editor";
 
@@ -34,6 +36,24 @@ export interface WorkspaceCommand {
   keywords?: string[];
   run: () => void | Promise<void>;
 }
+
+export function referencePageId(state: ReturnType<typeof useFileStore.getState>) {
+  if (state.openTarget !== "folder" || !state.rootPath || !state.currentFileId) return null;
+  const file = state.files.find((item) => item.id === state.currentFileId);
+  return file?.storageHandle?.relPath && !file.isFolder && isMarkdownFile(file) ? file.id : null;
+}
+
+export const viewReferencesCommand: WorkspaceCommand = {
+  id: "view-references",
+  labelKey: "viewReferences",
+  category: "navigation",
+  defaultBinding: "Mod+Shift+L",
+  keywords: ["backlinks", "incoming links", "反向链接", "双链"],
+  run: () => {
+    const id = referencePageId(useFileStore.getState());
+    if (id) eventBus.emit("page:references", id);
+  },
+};
 
 export const WORKSPACE_COMMANDS: readonly WorkspaceCommand[] = [
   {
@@ -80,6 +100,7 @@ export const WORKSPACE_COMMANDS: readonly WorkspaceCommand[] = [
     keywords: ["find", "grep", "workspace"],
     run: () => useLayoutStore.getState().openSidebarSearch(""),
   },
+  viewReferencesCommand,
   {
     id: "find-in-page",
     labelKey: "findInPage",

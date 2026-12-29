@@ -1,6 +1,11 @@
 "use client";
 
-import { type CSSProperties, useEffect } from "react";
+import { type CSSProperties, useEffect, useState } from "react";
+import { CommandPalette } from "@/components/ui/command-palette";
+import { QuickSwitcher } from "@/components/ui/quick-switcher";
+import { KeyboardShortcutsModal } from "@/components/ui/keyboard-shortcuts-modal";
+import { PageReferences } from "@/components/editor/page-references";
+import { eventBus } from "@/lib/events";
 import { AppShell } from "@/components/layout/app-shell";
 import { FilesSidebar } from "@/components/sidebar/files-sidebar";
 import { DocumentWorkspace } from "@/components/workspace/document-workspace";
@@ -97,6 +102,7 @@ export function DesktopEditor() {
 
   return (
     <AppShell hideHeader>
+      <KeyboardOverlays />
       <div className="desktop-window-shell relative flex h-full flex-col" style={shellStyle}>
         {/* Header floats above the scroll surfaces, but paints an opaque
               backing so editor content never shows through it. Each scroll
@@ -221,6 +227,43 @@ export function DesktopEditor() {
         )}
       </div>
     </AppShell>
+  );
+}
+
+// Ship keyboard surfaces with the editor. Loading them on first keydown leaves the
+// next character in the Page while the chunk loads. Focus mode hides the header,
+// so its reference dialog must live here too.
+function KeyboardOverlays() {
+  const shortcuts = useLayoutStore((s) => s.isKeyboardShortcutsOpen);
+  const palette = useLayoutStore((s) => s.isCommandPaletteOpen);
+  const [referencePage, setReferencePage] = useState<string | null>(null);
+  const currentFileId = useFileStore((s) => s.currentFileId);
+  const rootPath = useFileStore((s) => s.rootPath);
+  useEffect(() => eventBus.on("page:references", setReferencePage), []);
+  useEffect(() => setReferencePage(null), [currentFileId, rootPath]);
+  return (
+    <>
+      <QuickSwitcher />
+      {shortcuts && (
+        <KeyboardShortcutsModal
+          open
+          onClose={() => useLayoutStore.getState().setKeyboardShortcutsOpen(false)}
+        />
+      )}
+      {palette && (
+        <CommandPalette
+          open
+          onClose={() => useLayoutStore.getState().setCommandPaletteOpen(false)}
+        />
+      )}
+      {referencePage && currentFileId === referencePage && rootPath && (
+        <PageReferences
+          root={rootPath}
+          pageId={referencePage}
+          onClose={() => setReferencePage(null)}
+        />
+      )}
+    </>
   );
 }
 
