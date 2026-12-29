@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -129,7 +129,9 @@ describe("BlockGutterControls", () => {
     expect(search).toHaveFocus();
     expect(screen.getByRole("menu", { name: "Block actions menu" })).toBeInTheDocument();
 
-    await user.type(search, "heading 3");
+    await act(async () => {
+      fireEvent.change(search, { target: { value: "heading 3" } });
+    });
     expect(screen.queryByRole("menuitem", { name: "Text" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("menuitem", { name: "Heading 3" }));
 
@@ -245,7 +247,7 @@ describe("BlockGutterControls", () => {
     renderControls();
     const trigger = screen.getByRole("button", { name: "Block actions" });
 
-    trigger.focus();
+    act(() => trigger.focus());
     await user.keyboard("{Enter}");
     expect(await screen.findByRole("searchbox", { name: "Search block actions" })).toHaveFocus();
     expect(trigger).toHaveAttribute("aria-expanded", "true");
@@ -364,16 +366,17 @@ describe("BlockGutterControls", () => {
     renderControls();
 
     await user.click(screen.getByRole("button", { name: "Block actions" }));
-    await user.type(
-      await screen.findByRole("searchbox", { name: "Search block actions" }),
-      "heading"
-    );
+    const search = await screen.findByRole("searchbox", { name: "Search block actions" });
+    expect(search).toHaveFocus();
+    await act(async () => {
+      fireEvent.change(search, { target: { value: "heading" } });
+    });
     expect(screen.queryByRole("menuitem", { name: "Turn into" })).not.toBeInTheDocument();
 
-    fireEvent.keyDown(document, { key: "ArrowDown" });
+    await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("menuitem", { name: "Heading 1" })).toHaveFocus();
 
-    fireEvent.keyDown(document, { key: "End" });
+    await user.keyboard("{End}");
     expect(screen.getByRole("menuitem", { name: "Heading 6" })).toHaveFocus();
   });
 

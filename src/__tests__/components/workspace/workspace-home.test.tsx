@@ -1,5 +1,5 @@
 import { NextIntlClientProvider } from "next-intl";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceHome } from "@/components/workspace/workspace-home";
@@ -141,7 +141,7 @@ describe("WorkspaceHome", () => {
       expect(create).toHaveBeenCalledTimes(1);
       expect(navigate).toHaveBeenCalledWith("created");
     } finally {
-      useFileStore.setState({ createFile });
+      act(() => useFileStore.setState({ createFile }));
     }
   });
 });

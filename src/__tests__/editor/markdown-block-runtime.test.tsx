@@ -186,7 +186,7 @@ describe("MarkdownBlockRuntime", () => {
   };
 
   const openFind = async (term: string) => {
-    useLayoutStore.setState({ isSearchBarOpen: true, isReplaceOpen: true });
+    act(() => useLayoutStore.setState({ isSearchBarOpen: true, isReplaceOpen: true }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
