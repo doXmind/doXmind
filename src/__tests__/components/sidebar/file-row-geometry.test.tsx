@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { FileItem } from "@/components/sidebar/file-item";
 import { useFileStore } from "@/stores/file-store";
 import en from "@/messages/en.json";
+import zh from "@/messages/zh.json";
 import type { FileItem as FileItemType } from "@/types";
 
 const page: FileItemType = {
@@ -104,5 +105,19 @@ describe("Sidebar file row geometry", () => {
     expect(inactive).toContain("font-medium");
     expect(active).toContain("font-medium");
     expect(active).not.toContain("font-semibold");
+  });
+
+  it.each([
+    [0, "刚刚"],
+    [5, "5 分钟前"],
+    [180, "3 小时前"],
+    [8 * 24 * 60, "8 天前"],
+  ] as const)("shows the sidebar language for an update %i minutes ago", (age, label) => {
+    render(
+      <NextIntlClientProvider locale="zh" messages={zh} timeZone="UTC">
+        <FileItem file={{ ...page, updatedAt: new Date(Date.now() - age * 60000).toISOString() }} />
+      </NextIntlClientProvider>
+    );
+    expect(screen.getByText(label)).toBeInTheDocument();
   });
 });

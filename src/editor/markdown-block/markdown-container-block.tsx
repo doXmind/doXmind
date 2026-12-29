@@ -7,8 +7,8 @@ import {
   MessageSquareWarning,
   OctagonAlert,
   TriangleAlert,
-  type LucideIcon,
-} from "lucide-react";
+  type WorkspaceIcon,
+} from "@/components/icons";
 import {
   Fragment,
   useEffect,
@@ -315,7 +315,7 @@ const CALLOUT_TYPE_ORDER = ["note", "tip", "important", "warning", "caution"] as
  */
 const CALLOUT_STYLES: Record<
   string,
-  { icon: LucideIcon; label: string; container: string; accent: string }
+  { icon: WorkspaceIcon; label: string; container: string; accent: string }
 > = {
   note: {
     icon: Info,

@@ -16,6 +16,33 @@ describe("Modal", () => {
     document.body.style.overflow = "";
   });
 
+  it("takes focus when the portal mounts, even if the frame ran before it was ready", () => {
+    const close = vi.fn();
+    render(
+      <Modal open onClose={close}>
+        <ModalHeader onClose={close}>Checking links</ModalHeader>
+      </Modal>
+    );
+    expect(screen.getByRole("button", { name: "Close dialog" })).toHaveFocus();
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(screen.getByRole("dialog")).toHaveClass("pointer-surface");
+  });
+
+  it("keeps Escape with the IME until the candidate is dismissed", () => {
+    const close = vi.fn();
+    render(
+      <Modal open onClose={close}>
+        <input aria-label="Filter" />
+      </Modal>
+    );
+    const field = screen.getByRole("textbox");
+    expect(fireEvent.keyDown(field, { key: "Escape", isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(field, { key: "Escape", keyCode: 229 })).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("renders an accessible portal dialog when open", async () => {
     render(
       <div data-testid="host">

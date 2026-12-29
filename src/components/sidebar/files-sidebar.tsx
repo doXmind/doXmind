@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { Settings } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { openSettings } from "@/lib/workspace-switch";
+import { Settings } from "@/components/icons";
 import { notify } from "@/lib/notifications";
 import { useRef, useState } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -11,19 +13,30 @@ import { UpdatePill } from "./update-pill";
 import { TemplatePicker, getLocalizedFileName, type FileTemplate } from "./template-picker";
 import { WorkspaceHeader } from "./workspace-header";
 import { SearchSidebar } from "./search-sidebar";
+import { PageRelocationPreview } from "./page-relocation-preview";
 import { useFileStore } from "@/stores/file-store";
 import { useLayoutStore } from "@/stores/layout-store";
 import { getErrorMessage } from "@/lib/utils";
 import { storeLogger } from "@/lib/logger";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
+import { preparePageCreation } from "@/lib/new-page";
 import { createUntitledPage } from "@/lib/create-untitled-page";
 import { useTranslations, useLocale } from "next-intl";
 
 const log = storeLogger.child("FilesSidebar");
 
 export function FilesSidebar() {
+  return (
+    <PageRelocationPreview>
+      <FilesSidebarContent />
+    </PageRelocationPreview>
+  );
+}
+
+function FilesSidebarContent() {
   const t = useTranslations("sidebar");
   const locale = useLocale();
+  const router = useRouter();
   const createFile = useFileStore((s) => s.createFile);
   const createFolder = useFileStore((s) => s.createFolder);
   const files = useFileStore((s) => s.files);
@@ -50,6 +63,7 @@ export function FilesSidebar() {
     });
 
     try {
+      if (!(await preparePageCreation())) return;
       const newId = await createUntitledPage(createFile, maxNum + 1, parentId);
       navigateToEditorFile(newId);
     } catch (error) {
@@ -73,6 +87,7 @@ export function FilesSidebar() {
     } while (currentFiles.some((f) => f.name === name));
 
     try {
+      if (!(await preparePageCreation())) return;
       const markdown = template.getContent(locale);
       const newId = await createFile(name, markdown, null);
       navigateToEditorFile(newId);
@@ -105,6 +120,7 @@ export function FilesSidebar() {
         onCollapseAll={() => folderTreeRef.current?.collapseAll()}
         canCollapseAll={sidebarView === "files" && files.some((file) => file.isFolder)}
         foldersExpanded={foldersExpanded}
+        searching={sidebarView === "search"}
         onOpenSearch={() => setSidebarView(sidebarView === "search" ? "files" : "search")}
       />
 
@@ -115,7 +131,7 @@ export function FilesSidebar() {
           {/* min-h-full lets FolderTree's spacer reach the bottom of the
               scroll viewport so right-clicks on empty space below the
               last row still hit the empty-area context menu. */}
-          <div className="flex min-h-full flex-col px-1.5 pb-3 pt-2">
+          <div className="flex min-h-full flex-col px-1.5 pb-3 pt-1">
             {isLoading && !isSynced ? (
               <FileListSkeleton />
             ) : (
@@ -142,9 +158,13 @@ export function FilesSidebar() {
       <div className="autohide-scrollbar overflow-y-hidden px-1.5 pb-3 pt-2">
         <Link
           href="/settings"
-          className="text-ui-base flex h-8 w-full items-center gap-3 rounded-lg px-1.5 font-semibold text-[var(--sidebar-text)] transition-colors hover:bg-[var(--sidebar-hover)]"
+          onNavigate={(event) => {
+            event.preventDefault();
+            void openSettings(router);
+          }}
+          className="text-ui-base flex h-8 w-full items-center gap-2 rounded-lg px-2.5 font-medium text-[var(--sidebar-text)] transition-colors hover:bg-[var(--sidebar-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          <Settings className="h-4 w-4 text-[var(--sidebar-icon)]" />
+          <Settings className="h-[18px] w-[18px] text-[var(--sidebar-icon)]" />
           {t("settings")}
         </Link>
       </div>

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/preference-storage";
 import { storeLogger } from "@/lib/logger";
 import { eventBus } from "@/lib/events";
 import type { FileItem } from "@/types";
@@ -23,14 +24,20 @@ import {
 import type { PagePropertiesPatch } from "@/lib/page-properties";
 import { registerWindowTarget, syncRecentsToDock, unregisterWindowTarget } from "@/lib/window";
 import { perfAsync, perfSync } from "@/lib/perf";
-import { useEditorRefStore } from "@/stores/editor-ref-store";
+import { pendingEditorIds, useEditorRefStore } from "@/stores/editor-ref-store";
 import { useEditorStore } from "@/stores/editor-store";
 
 const log = storeLogger.child("File");
 
-// Track in-progress content fetches to deduplicate concurrent loadFileContent calls
-const pendingContentLoads = new Set<string>();
+// Paths and authored ids can coincide across workspaces, even after a close/reopen
+// of the same folder. Old reads must neither block nor commit into the next session.
+let workspaceSession = { pendingReads: new Map<string, Promise<void>>() };
 let fileNavigationRequest = 0;
+
+function replaceWorkspaceSession() {
+  workspaceSession = { pendingReads: new Map<string, Promise<void>>() };
+  fileNavigationRequest++;
+}
 
 // Re-export for convenience
 export type { FileItem } from "@/types";
@@ -132,6 +139,7 @@ interface FileState {
   transientFile: TransientFile | null;
   recents: RecentEntry[];
   isLoading: boolean;
+  isRelocating: boolean;
   isSynced: boolean;
   sortBy: SortOption;
   justCreatedFileId: string | null;
@@ -146,7 +154,7 @@ interface FileState {
     options?: { force?: boolean; throwOnError?: boolean }
   ) => Promise<void>;
   openFolder: (root: string) => Promise<void>;
-  openFile: (absolutePath: string) => Promise<void>;
+  openFile: (absolutePath: string, beforeReplace?: () => boolean) => Promise<void>;
   closeOpened: () => void;
   createFile: (
     name: string,
@@ -226,7 +234,7 @@ interface FileState {
 
   // Multi-select
   toggleFileSelection: (fileId: string) => void;
-  selectFileRange: (fromId: string, toId: string) => void;
+  selectFileRange: (fromId: string, toId: string, visibleIds: readonly string[]) => void;
   clearSelection: () => void;
   selectAll: () => void;
   bulkMoveFiles: (
@@ -589,17 +597,56 @@ function sameWorkspacePath(left: string, right: string): boolean {
   );
 }
 
-async function saveDirtyPageBeforeRelocation(state: FileState, action: "renaming" | "moving") {
-  if (!useEditorStore.getState().isDirty) return;
-  const active = state.files.find((file) => file.id === state.currentFileId);
-  if (!active || active.isFolder || !isMarkdownFile(active)) return;
-  const requestSave = useEditorRefStore.getState().requestSave;
-  if (!requestSave || !(await requestSave())) {
-    throw new Error(
-      action === "renaming"
-        ? "Save the active Page before renaming it"
-        : "Save the active Page before moving it"
-    );
+async function saveClosingTabs(keepId?: string): Promise<boolean> {
+  try {
+    const { requestSaveFor } = useEditorRefStore.getState();
+    for (const id of pendingEditorIds()) {
+      if (id !== keepId && !(await requestSaveFor(id))) return false;
+    }
+    return pendingEditorIds().every((id) => id === keepId);
+  } catch (error) {
+    log.error("Failed to save Page before closing tabs", error);
+    return false;
+  }
+}
+
+// A repair can rewrite an open Page in either pane. The disk revision protects
+// against external edits, but cannot detect edits made while reviewing the plan.
+async function runRelocation<T>(
+  action: "renaming" | "moving",
+  options: WorkspaceRelocationOptions | undefined,
+  execute: (adapter: StorageAdapter, guarded: WorkspaceRelocationOptions) => Promise<T | null>
+): Promise<T | null> {
+  const session = workspaceSession;
+  const adapter = getAdapter(useFileStore.getState());
+  const { editors, requestSave, saveAllEditors } = useEditorRefStore.getState();
+  const pending = () => {
+    const { isDirty, isSaving } = useEditorStore.getState();
+    return isDirty || isSaving || pendingEditorIds().length > 0;
+  };
+  const saveError = () => new Error(`Save the active Page before ${action} it`);
+  if (pending()) {
+    const saved = await (Object.keys(editors).length ? saveAllEditors() : requestSave?.());
+    if (!saved || pending()) throw saveError();
+  }
+  if (session !== workspaceSession) return null;
+  let locked = false;
+  try {
+    const applied = await execute(adapter, {
+      confirm: async (plan) => {
+        if (session !== workspaceSession) return false;
+        if (options?.confirm && !(await options.confirm(plan))) return false;
+        if (session !== workspaceSession) return false;
+        if (pending()) throw saveError();
+        if (useFileStore.getState().isRelocating) throw new Error("Another move is in progress");
+        locked = true;
+        useFileStore.setState({ isRelocating: true });
+        return true;
+      },
+    });
+    return session === workspaceSession ? applied : null;
+  } finally {
+    if (locked) useFileStore.setState({ isRelocating: false });
   }
 }
 
@@ -790,6 +837,7 @@ export const useFileStore = create<FileState>()(
       transientFile: null,
       recents: [],
       isLoading: false,
+      isRelocating: false,
       isSynced: false,
       // Default to name-asc so the sidebar order is stable. modified-newest
       // is intrinsically jittery: every autosave bumps updatedAt and shuffles
@@ -802,6 +850,7 @@ export const useFileStore = create<FileState>()(
       loadedContentIds: new Set<string>(),
 
       loadFiles: async (options) => {
+        const session = workspaceSession;
         const silent = options?.silent ?? false;
         const target = get().openTarget;
         // Welcome screen — no I/O, but mark synced so consumers stop waiting.
@@ -822,6 +871,8 @@ export const useFileStore = create<FileState>()(
             try {
               await get().openFile(get().openFilePath as string);
             } catch (error) {
+              if (session !== workspaceSession) return;
+              replaceWorkspaceSession();
               log.error("Failed to restore previously opened file", error);
               set({
                 openTarget: "none",
@@ -843,6 +894,7 @@ export const useFileStore = create<FileState>()(
         try {
           const adapter = getAdapter(get());
           const entries = await adapter.list();
+          if (session !== workspaceSession) return;
           const newFileIds = new Set(entries.map((f) => f.handle.id));
 
           // Use set callback to read the latest state atomically, preventing
@@ -951,8 +1003,10 @@ export const useFileStore = create<FileState>()(
             };
           });
         } catch (error) {
+          if (session !== workspaceSession) return;
           log.error("Failed to load workspace files", error);
           if (rootBeforeLoad && isMissingWorkspaceRootError(error)) {
+            replaceWorkspaceSession();
             set((state) => ({
               openTarget: "none",
               rootPath: null,
@@ -1002,11 +1056,12 @@ export const useFileStore = create<FileState>()(
           });
           return;
         }
-        // Prevent duplicate concurrent fetches for the same file
-        if (pendingContentLoads.has(fileId)) return;
-        pendingContentLoads.add(fileId);
+        // A second navigation to the same Page must wait for the first read too.
+        const session = workspaceSession;
+        const pending = session.pendingReads.get(fileId);
+        if (pending) return options?.throwOnError ? pending : pending.catch(() => undefined);
         try {
-          await perfAsync(
+          const read = perfAsync(
             "doxmind.loadFileContent.total",
             async () => {
               const file = get().files.find((f) => f.id === fileId);
@@ -1027,6 +1082,7 @@ export const useFileStore = create<FileState>()(
                 () => getAdapter(get()).read(handleForFile(file)),
                 { fileId, documentType: file.documentType }
               );
+              if (session !== workspaceSession) return;
               perfSync("doxmind.loadFileContent.storeCommit", () =>
                 set((state) => {
                   // Only update if the file exists in the files array.
@@ -1053,6 +1109,9 @@ export const useFileStore = create<FileState>()(
                     outlineUnchanged &&
                     handleIdUnchanged
                   ) {
+                    // Warm switches still check disk, but only the navigation needs to
+                    // wake every file row when the read changed nothing.
+                    if (state.loadedContentIds.has(fullFile.handle.id)) return state;
                     return {
                       loadedContentIds: new Set([...state.loadedContentIds, fullFile.handle.id]),
                     };
@@ -1079,17 +1138,20 @@ export const useFileStore = create<FileState>()(
             },
             { fileId, forced: !!options?.force }
           );
+          session.pendingReads.set(fileId, read);
+          await read;
         } catch (error) {
           log.error("Failed to load file content", error);
           if (options?.throwOnError) throw error;
         } finally {
-          pendingContentLoads.delete(fileId);
+          session.pendingReads.delete(fileId);
         }
       },
 
       openFolder: async (root: string) => {
         const trimmedRoot = root.trim();
         if (!trimmedRoot) return;
+        replaceWorkspaceSession();
         set((state) => ({
           openTarget: "folder",
           rootPath: trimmedRoot,
@@ -1108,7 +1170,8 @@ export const useFileStore = create<FileState>()(
         await get().loadFiles();
       },
 
-      openFile: async (absolutePath: string) => {
+      openFile: async (absolutePath: string, beforeReplace) => {
+        const session = workspaceSession;
         const trimmed = absolutePath.trim();
         if (!trimmed) return;
 
@@ -1160,6 +1223,7 @@ export const useFileStore = create<FileState>()(
           };
         } else {
           const content = await adapter.read(handle).catch((error: unknown) => {
+            if (session !== workspaceSession) throw error;
             // A recent that fails to open is almost always gone (deleted or
             // moved) — the backend surfaces a generic "Load failed" rather than
             // a specific ENOENT. Drop it from recents so the welcome list
@@ -1187,6 +1251,8 @@ export const useFileStore = create<FileState>()(
           };
         }
 
+        if (session !== workspaceSession || (beforeReplace && !beforeReplace())) return;
+        replaceWorkspaceSession();
         set((state) => ({
           openTarget: "file",
           rootPath: parentDir,
@@ -1207,6 +1273,7 @@ export const useFileStore = create<FileState>()(
       },
 
       closeOpened: () => {
+        replaceWorkspaceSession();
         set({
           openTarget: "none",
           rootPath: null,
@@ -1236,17 +1303,25 @@ export const useFileStore = create<FileState>()(
           const validParentId =
             parentId && get().files.some((f) => f.id === parentId) ? parentId : null;
 
+          const session = workspaceSession;
           const entry = await getAdapter(get()).create({
             name,
             kind: "document",
             parent: parentHandleForId(get().files, validParentId),
             content: { markdown, meta: properties },
           });
+          if (session !== workspaceSession)
+            throw new Error("Page created in the previous workspace");
           const newFile = fileFromEntry(entry, { content: markdown, outline: [] });
+          // Creation may finish after the user resumes typing. In that case leave activation
+          // to the caller's guarded navigation, without forcing a save on a background create.
+          const { isDirty, isSaving } = useEditorStore.getState();
+          const keepEditor =
+            isDirty || isSaving || pendingEditorIds().includes(get().currentFileId ?? "");
 
           set((state) => ({
             files: sortFilesByOption([newFile, ...state.files], state.sortBy),
-            currentFileId: newFile.id,
+            currentFileId: keepEditor ? state.currentFileId : newFile.id,
             openTabIds: [...state.openTabIds.filter((tabId) => tabId !== newFile.id), newFile.id],
             justCreatedFileId: newFile.id,
             loadedContentIds: new Set([...state.loadedContentIds, newFile.id]),
@@ -1261,6 +1336,7 @@ export const useFileStore = create<FileState>()(
       },
 
       updateFile: async (id: string, updates: Partial<Pick<FileItem, "name" | "content">>) => {
+        const session = workspaceSession;
         const originalFile = get().files.find((f) => f.id === id);
         if (!originalFile) return;
         const contentWasLoaded = get().loadedContentIds.has(id);
@@ -1289,6 +1365,7 @@ export const useFileStore = create<FileState>()(
 
           if (updates.name !== undefined && updates.name !== originalFile.name) {
             updatedEntry = await adapter.renameAttachment(originalHandle, updates.name);
+            if (session !== workspaceSession) return;
           }
 
           if (hasContentUpdate) {
@@ -1296,6 +1373,7 @@ export const useFileStore = create<FileState>()(
               markdown: updates.content,
               expectedRevision: originalFile.sourceRevision,
             });
+            if (session !== workspaceSession) return;
             const contentHandle = { ...content.handle, id: originalFile.id };
             const savedReadModel = readModelFromContent(content);
             set((state) => ({
@@ -1342,6 +1420,7 @@ export const useFileStore = create<FileState>()(
             }));
           }
         } catch (error) {
+          if (session !== workspaceSession) throw error;
           log.error("Failed to update file", error);
           // Restore the exact pre-write read model. A workspace scan preserves
           // loaded content by design, so it cannot undo this optimistic update.
@@ -1362,6 +1441,7 @@ export const useFileStore = create<FileState>()(
       },
 
       updatePageProperties: async (id: string, patch: PagePropertiesPatch) => {
+        const session = workspaceSession;
         const file = get().files.find((item) => item.id === id);
         if (!file || file.isFolder || !isMarkdownFile(file)) {
           throw new Error("Page properties are available for Markdown Pages only");
@@ -1370,6 +1450,7 @@ export const useFileStore = create<FileState>()(
           meta: patch,
           expectedRevision: file.sourceRevision,
         });
+        if (session !== workspaceSession) return;
         const persistedId = saved.meta?.id;
         // A metadata write to a Page with no frontmatter creates its first
         // portable UUID. Promote only that path fallback. Duplicate authored
@@ -1508,7 +1589,11 @@ export const useFileStore = create<FileState>()(
         if (id && (!requestedFile || requestedFile.isAsset || requestedFile.isFolder)) return false;
         const request = ++fileNavigationRequest;
         if (get().currentFileId === id) return true;
-        if (useEditorStore.getState().isDirty) {
+        const previousId = get().currentFileId;
+        if (
+          useEditorStore.getState().isDirty ||
+          (previousId && pendingEditorIds().includes(previousId))
+        ) {
           const requestSave = useEditorRefStore.getState().requestSave;
           if (!requestSave) return false;
           try {
@@ -1520,18 +1605,22 @@ export const useFileStore = create<FileState>()(
           }
         }
 
-        // Switching back to a cached Page must still observe edits made outside the app. Read
-        // before navigation so a failed or missing disk read cannot open a blank/stale editor.
+        // With a Page already on screen, keep its tab and editor together until the
+        // next read completes. Switching between ready Pages lets React reuse rows.
+        // Cached targets still require a fresh read to observe external edits.
+        const loaded = get().loadedContentIds;
         if (
           id &&
           requestedFile &&
-          get().loadedContentIds.has(id) &&
+          (loaded.has(id) ||
+            (previousId && loaded.has(previousId) && isMarkdownFile(requestedFile))) &&
           !id.startsWith(TRANSIENT_ID_PREFIX)
         ) {
           try {
             const requestedPath = storagePathKey(requestedFile.storageHandle);
             await get().loadFileContent(id, { force: true, throwOnError: true });
-            if (request !== fileNavigationRequest) return false;
+            if (request !== fileNavigationRequest || get().currentFileId !== previousId)
+              return false;
             const refreshed =
               get().files.find((file) => file.id === id) ??
               (requestedPath
@@ -1545,17 +1634,20 @@ export const useFileStore = create<FileState>()(
           }
         }
         if (request !== fileNavigationRequest) return false;
+        if (previousId && pendingEditorIds().includes(previousId)) return false;
         get().setCurrentFile(id);
         return true;
       },
 
       closeOtherTabs: async (id: string) => {
         if (!get().openTabIds.includes(id)) return;
+        if (!(await saveClosingTabs(id))) return;
         if (!(await get().requestCurrentFile(id))) return;
         set((state) => ({ openTabIds: state.openTabIds.includes(id) ? [id] : state.openTabIds }));
       },
 
       closeAllTabs: async () => {
+        if (!(await saveClosingTabs())) return;
         if (!(await get().requestCurrentFile(null))) return;
         set({ openTabIds: [] });
       },
@@ -1590,8 +1682,9 @@ export const useFileStore = create<FileState>()(
           const toPath = folderRenamePath(file, name);
           const fromPath = storagePathKey(handleForFile(file));
           if (fromPath && sameWorkspacePath(fromPath, toPath)) return;
-          await saveDirtyPageBeforeRelocation(get(), "renaming");
-          const applied = await executeFolderRelocation(getAdapter(get()), file, toPath, options);
+          const applied = await runRelocation("renaming", options, (adapter, guarded) =>
+            executeFolderRelocation(adapter, file, toPath, guarded)
+          );
           if (!applied) return;
           set((state) => relocatedFolderState(state, applied));
           eventBus.emit("storage:changed");
@@ -1601,8 +1694,9 @@ export const useFileStore = create<FileState>()(
           const toPath = pageRenamePath(file, name);
           const fromPath = storagePathKey(handleForFile(file));
           if (fromPath && sameWorkspacePath(fromPath, toPath)) return;
-          await saveDirtyPageBeforeRelocation(get(), "renaming");
-          const applied = await executePageRelocation(getAdapter(get()), file, toPath, options);
+          const applied = await runRelocation("renaming", options, (adapter, guarded) =>
+            executePageRelocation(adapter, file, toPath, guarded)
+          );
           if (!applied) return;
           const wasLooseFile = get().openTarget === "file" && get().currentFileId === id;
           set((state) => relocatedPageState(state, id, applied));
@@ -1703,6 +1797,7 @@ export const useFileStore = create<FileState>()(
       },
 
       materializeTransient: async (absolutePath: string) => {
+        const session = workspaceSession;
         const transient = get().transientFile;
         if (!transient) {
           throw new Error("No transient buffer to materialize");
@@ -1729,6 +1824,8 @@ export const useFileStore = create<FileState>()(
           // carrying that consent through, the draft has nowhere to go.
           replaceExisting: true,
         });
+
+        if (session !== workspaceSession) throw new Error("Draft saved in the previous workspace");
 
         // Drop the synthetic transient FileItem before openFile rebuilds
         // the files array — keeps things consistent if anything reads in
@@ -1819,11 +1916,14 @@ export const useFileStore = create<FileState>()(
         options?: { silent?: boolean }
       ) => {
         try {
+          const session = workspaceSession;
           const entry = await getAdapter(get()).create({
             name,
             kind: "folder",
             parent: parentHandleForId(get().files, parentId),
           });
+          if (session !== workspaceSession)
+            throw new Error("Folder created in the previous workspace");
           const newFolder = fileFromEntry(entry);
 
           // `silent` suppresses justCreatedFileId — used by folder import
@@ -1855,18 +1955,14 @@ export const useFileStore = create<FileState>()(
       ) => {
         const originalFile = get().files.find((file) => file.id === fileId);
         if (originalFile?.isFolder) {
-          await saveDirtyPageBeforeRelocation(get(), "moving");
           const destinationFolder = folderId
             ? (get().files.find((file) => file.id === folderId && file.isFolder) ?? null)
             : null;
           const toPath = folderMovePath(originalFile, destinationFolder);
           const fromPath = storagePathKey(handleForFile(originalFile));
           if (fromPath && sameWorkspacePath(fromPath, toPath)) return;
-          const applied = await executeFolderRelocation(
-            getAdapter(get()),
-            originalFile,
-            toPath,
-            options
+          const applied = await runRelocation("moving", options, (adapter, guarded) =>
+            executeFolderRelocation(adapter, originalFile, toPath, guarded)
           );
           if (!applied) return;
           set((state) => relocatedFolderState(state, applied));
@@ -1874,18 +1970,14 @@ export const useFileStore = create<FileState>()(
           return;
         }
         if (originalFile && !originalFile.isFolder && isMarkdownFile(originalFile)) {
-          await saveDirtyPageBeforeRelocation(get(), "moving");
           const destinationFolder = folderId
             ? (get().files.find((file) => file.id === folderId && file.isFolder) ?? null)
             : null;
           const toPath = pageMovePath(originalFile, destinationFolder);
           const fromPath = storagePathKey(handleForFile(originalFile));
           if (fromPath && sameWorkspacePath(fromPath, toPath)) return;
-          const applied = await executePageRelocation(
-            getAdapter(get()),
-            originalFile,
-            toPath,
-            options
+          const applied = await runRelocation("moving", options, (adapter, guarded) =>
+            executePageRelocation(adapter, originalFile, toPath, guarded)
           );
           if (!applied) return;
           const wasLooseFile = get().openTarget === "file" && get().currentFileId === fileId;
@@ -2088,19 +2180,21 @@ export const useFileStore = create<FileState>()(
           return { selectedFileIds: next };
         }),
 
-      selectFileRange: (fromId, toId) => {
-        const { files, currentFolderId } = get();
-        const visibleFiles = files.filter(
-          (f) => !f.isFolder && !f.isAsset && f.parentId === currentFolderId
+      selectFileRange: (fromId, toId, visibleIds) => {
+        const eligible = new Set(
+          get()
+            .files.filter((f) => !f.isFolder && !f.isAsset && isMarkdownFile(f))
+            .map((f) => f.id)
         );
-        const fromIndex = visibleFiles.findIndex((f) => f.id === fromId);
-        const toIndex = visibleFiles.findIndex((f) => f.id === toId);
+        const visible = visibleIds.filter((id) => eligible.has(id));
+        const fromIndex = visible.indexOf(fromId);
+        const toIndex = visible.indexOf(toId);
 
         if (fromIndex === -1 || toIndex === -1) return;
 
         const start = Math.min(fromIndex, toIndex);
         const end = Math.max(fromIndex, toIndex);
-        const rangeIds = visibleFiles.slice(start, end + 1).map((f) => f.id);
+        const rangeIds = visible.slice(start, end + 1);
 
         set((state) => {
           const next = new Set(state.selectedFileIds);
@@ -2166,10 +2260,11 @@ export const useFileStore = create<FileState>()(
       },
     }),
     {
+      storage: createJSONStorage(() => preferenceStorage),
       name: "doxmind-files",
       // Multi-window: each window tracks its own openTarget/rootPath in memory
-      // only. Persisting them would race across windows (same origin = shared
-      // localStorage). Per-window state arrives via URL params (?folder=... /
+      // only. Persisting them would race across windows sharing a profile.
+      // Per-window state arrives via URL params (?folder=... /
       // ?file=...) at boot. Recents + UI prefs are global and shared.
       // sortBy is intentionally NOT persisted. There is no UI that mutates
       // it, so persisting only freezes whatever default was shipped in the

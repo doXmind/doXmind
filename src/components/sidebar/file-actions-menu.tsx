@@ -1,6 +1,6 @@
 "use client";
 
-import { Copy, ExternalLink, FileDown, FolderOpen, Home, Pencil, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, FileDown, FolderOpen, Home, Pencil, Trash2 } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { cn } from "@/lib/utils";
 import {

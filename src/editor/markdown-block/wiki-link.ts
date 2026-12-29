@@ -75,7 +75,6 @@ function normalizeWikiPath(path: string): string {
   return (
     segments
       .join("/")
-      .replace(/\.(?:md|markdown)$/i, "")
       .normalize("NFC")
       // ECMAScript's simple lowercase mapping is locale-independent. Do not
       // replace this with a default-locale mapping (notably Turkish I/i).

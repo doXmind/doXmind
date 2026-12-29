@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Keyboard } from "lucide-react";
+import { Keyboard } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { Modal, ModalHeader } from "./modal";
 import { cn } from "@/lib/utils";
@@ -85,6 +85,7 @@ export function KeyboardShortcutsModal({ open, onClose }: KeyboardShortcutsModal
   return (
     <Modal
       open={open}
+      animateOnMount={false}
       onClose={onClose}
       className="flex max-h-[65vh] max-w-2xl flex-col overflow-hidden"
     >

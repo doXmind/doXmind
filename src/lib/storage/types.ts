@@ -244,6 +244,10 @@ export interface MarkdownSearchResult {
 
 export interface MarkdownSearchResults {
   results: MarkdownSearchResult[];
+  /** True when at least one more matching Page exists beyond the returned limit. */
+  truncated?: boolean;
+  /** Workspace-relative paths that could not be read during this search. */
+  skippedPaths?: string[];
 }
 
 export interface StorageAdapter {

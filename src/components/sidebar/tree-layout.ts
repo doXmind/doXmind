@@ -1,4 +1,4 @@
-export const SIDEBAR_TREE_ROW_PADDING_PX = 6;
+export const SIDEBAR_TREE_ROW_PADDING_PX = 10;
 export const SIDEBAR_TREE_INDENT_PX = 16;
 
 export function getSidebarTreePaddingLeft(depth: number): number {

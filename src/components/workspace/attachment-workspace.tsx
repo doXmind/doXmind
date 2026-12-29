@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ExternalLink, File, FolderOpen } from "lucide-react";
+import { ExternalLink, File, FolderOpen } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { openFileExternally, revealFileInFinder } from "@/lib/storage/reveal";

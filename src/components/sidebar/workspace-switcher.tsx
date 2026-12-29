@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { ChevronDown, FolderOpen, Plus, X } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { ChevronDown, FolderOpen, Plus, X } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { notify } from "@/lib/notifications";
 import {
@@ -15,12 +15,11 @@ import {
 import { Modal, ModalFooter, ModalHeader } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { useFileStore } from "@/stores/file-store";
-import { useEditorRefStore } from "@/stores/editor-ref-store";
-import { useEditorStore } from "@/stores/editor-store";
+import { useLayoutStore } from "@/stores/layout-store";
 import { useDesktopShell } from "@/hooks/use-desktop-shell";
 import { pickNativeFolder } from "@/lib/native-dialog";
-import { openNewWindow } from "@/lib/window";
-import { switchWorkspace } from "@/lib/workspace-switch";
+import { forceOpenNewWindowForTarget, openNewWindow, type WindowTarget } from "@/lib/window";
+import { pendingWorkspacePages, switchWorkspace } from "@/lib/workspace-switch";
 import { getErrorMessage } from "@/lib/utils";
 import { storeLogger } from "@/lib/logger";
 import { cn } from "@/lib/utils";
@@ -53,10 +52,10 @@ export function WorkspaceSwitcher({ label, titleAttr }: WorkspaceSwitcherProps) 
   const rootPath = useFileStore((s) => s.rootPath);
   const openFilePath = useFileStore((s) => s.openFilePath);
   const openTarget = useFileStore((s) => s.openTarget);
-  const closeOpened = useFileStore((s) => s.closeOpened);
+  const switching = useRef(false);
 
   const [pendingFolderPath, setPendingFolderPath] = useState<string | null>(null);
-  const [closeFolderPromptOpen, setCloseFolderPromptOpen] = useState(false);
+  const [prompt, setPrompt] = useState<{ target: WindowTarget | null; ids: string[] } | null>(null);
 
   // Hide the active target from the recents shortlist — pointing at "the
   // workspace you're already in" wastes a slot and is surprising on click.
@@ -94,61 +93,47 @@ export function WorkspaceSwitcher({ label, titleAttr }: WorkspaceSwitcherProps) 
     }
   };
 
-  const handleRecentClick = async (
-    entry: { kind: "file" | "folder"; path: string },
-    event: React.MouseEvent
-  ) => {
-    // Cmd/Ctrl click → force new window. Matches the browser/Finder
-    // convention so users with the muscle memory don't need a second menu
-    // item; the tooltip on the trigger surfaces the hint.
-    const newWindow = event.metaKey || event.ctrlKey;
+  const leaveWorkspace = async (target: WindowTarget | null, discard?: string[]) => {
+    if (switching.current) return;
+    switching.current = true;
     try {
-      await switchWorkspace({ kind: entry.kind, path: entry.path }, { newWindow });
+      await switchWorkspace(target, discard);
     } catch (error) {
-      log.error("Failed to open recent target", error);
+      log.error("Failed to leave workspace", error);
       const { title, description } = getErrorMessage(error);
       notify.error(title, { description });
+    } finally {
+      switching.current = false;
+      setPrompt(null);
     }
   };
 
-  const handleCloseFolder = () => {
-    if (useEditorStore.getState().isDirty) {
-      setCloseFolderPromptOpen(true);
+  const cancelPrompt = () => {
+    if (!switching.current) setPrompt(null);
+  };
+
+  const requestTarget = async (target: WindowTarget | null, newWindow = false) => {
+    if (target && newWindow) {
+      try {
+        await forceOpenNewWindowForTarget(target);
+      } catch (error) {
+        const { title, description } = getErrorMessage(error);
+        notify.error(title, { description });
+      }
       return;
     }
-    closeOpened();
-  };
-
-  const handleSaveAndCloseFolder = async () => {
-    const requestSave = useEditorRefStore.getState().requestSave;
-    if (!requestSave) return;
-    try {
-      if (!(await requestSave())) return;
-      setCloseFolderPromptOpen(false);
-      closeOpened();
-    } catch (error) {
-      log.error("Failed to save Page before closing workspace", error);
-      notify.error("Could not save Page");
+    const ids = pendingWorkspacePages();
+    if (ids.length && (!target || !useLayoutStore.getState().autosaveEnabled)) {
+      setPrompt({ target, ids });
+      return;
     }
+    await leaveWorkspace(target);
   };
 
-  const handleDiscardAndCloseFolder = () => {
-    useEditorRefStore.getState().discardPendingChanges?.();
-    setCloseFolderPromptOpen(false);
-    closeOpened();
-  };
-
-  const handleConfirmTarget = async (newWindow: boolean) => {
-    const path = pendingFolderPath;
-    if (!path) return;
+  const handleConfirmTarget = (newWindow: boolean) => {
+    if (!pendingFolderPath) return;
     setPendingFolderPath(null);
-    try {
-      await switchWorkspace({ kind: "folder", path }, { newWindow });
-    } catch (error) {
-      log.error("Failed to switch workspace", error);
-      const { title, description } = getErrorMessage(error);
-      notify.error(title, { description });
-    }
+    void requestTarget({ kind: "folder", path: pendingFolderPath }, newWindow);
   };
 
   return (
@@ -159,35 +144,37 @@ export function WorkspaceSwitcher({ label, titleAttr }: WorkspaceSwitcherProps) 
             type="button"
             title={titleAttr}
             className={cn(
-              "group/switcher -mx-1.5 flex min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 py-1 text-left",
-              "hover:bg-foreground/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              "group/switcher flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-left transition-colors",
+              "hover:bg-[var(--sidebar-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-expanded:bg-[var(--sidebar-hover)]"
             )}
             aria-label={t("switchWorkspace")}
           >
-            <span className="text-ui-base min-w-0 flex-1 truncate font-semibold leading-5 text-[var(--sidebar-title)]">
+            <span className="text-ui-md min-w-0 truncate font-semibold leading-5 text-[var(--sidebar-title)]">
               {label}
             </span>
             <ChevronDown
-              className="h-4 w-4 shrink-0 text-[var(--sidebar-title)] opacity-50 transition-opacity group-hover/switcher:opacity-100"
+              className="h-3.5 w-3.5 shrink-0 text-[var(--sidebar-icon)] group-hover/switcher:text-foreground"
               aria-hidden="true"
             />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-[16rem]">
+        <DropdownMenuContent align="start" className="w-[min(18rem,calc(100vw-1rem))]">
           {recentItems.length > 0 && (
             <>
-              <DropdownMenuLabel className="text-xs uppercase tracking-wide text-muted-foreground">
+              <DropdownMenuLabel className="text-ui-xs font-medium text-muted-foreground">
                 {t("recentWorkspaces")}
               </DropdownMenuLabel>
               {recentItems.map((entry) => (
                 <DropdownMenuItem
                   key={`${entry.kind}:${entry.path}`}
-                  onClick={(e) => void handleRecentClick(entry, e)}
+                  onClick={(e) => void requestTarget(entry, e.metaKey || e.ctrlKey)}
                   title={`${entry.path}\n${t("openInNewWindowHint")}`}
-                  className="flex flex-col items-start gap-0 py-1.5"
+                  className="flex min-w-0 flex-col items-start gap-0.5 py-2 text-left"
                 >
-                  <span className="truncate text-sm">{entry.name}</span>
-                  <span className="truncate text-xs text-muted-foreground">{entry.parent}</span>
+                  <span className="text-ui-base w-full truncate font-medium">{entry.name}</span>
+                  <span className="text-ui-sm w-full truncate text-muted-foreground">
+                    {entry.parent}
+                  </span>
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator />
@@ -202,7 +189,7 @@ export function WorkspaceSwitcher({ label, titleAttr }: WorkspaceSwitcherProps) 
             {t("newWindow")}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={handleCloseFolder}>
+          <DropdownMenuItem onClick={() => void requestTarget(null)}>
             <X className="mr-2 h-4 w-4" />
             {t("closeFolder")}
           </DropdownMenuItem>
@@ -214,27 +201,32 @@ export function WorkspaceSwitcher({ label, titleAttr }: WorkspaceSwitcherProps) 
         onCancel={() => setPendingFolderPath(null)}
         onConfirm={handleConfirmTarget}
       />
-      <Modal open={closeFolderPromptOpen} onClose={() => setCloseFolderPromptOpen(false)}>
-        <ModalHeader onClose={() => setCloseFolderPromptOpen(false)}>
-          {tEditor("closeUnsavedTitle")}
-        </ModalHeader>
+      <Modal open={!!prompt} onClose={cancelPrompt}>
+        <ModalHeader onClose={cancelPrompt}>{tEditor("closeUnsavedTitle")}</ModalHeader>
         <p className="text-sm text-muted-foreground">
           {tEditor("closeUnsavedBody", {
             name:
-              useFileStore
-                .getState()
-                .files.find((file) => file.id === useFileStore.getState().currentFileId)?.name ??
-              "Page",
+              prompt?.ids
+                .map(
+                  (id) =>
+                    useFileStore.getState().files.find((file) => file.id === id)?.name ?? "Page"
+                )
+                .join(", ") ?? "",
           })}
         </p>
         <ModalFooter>
-          <Button variant="ghost" onClick={() => setCloseFolderPromptOpen(false)}>
+          <Button variant="ghost" onClick={cancelPrompt}>
             {tEditor("cancel")}
           </Button>
-          <Button variant="outline" onClick={handleDiscardAndCloseFolder}>
+          <Button
+            variant="outline"
+            onClick={() => prompt && void leaveWorkspace(prompt.target, prompt.ids)}
+          >
             {tEditor("dontSave")}
           </Button>
-          <Button onClick={handleSaveAndCloseFolder}>{tEditor("save")}</Button>
+          <Button onClick={() => prompt && void leaveWorkspace(prompt.target)}>
+            {tEditor("save")}
+          </Button>
         </ModalFooter>
       </Modal>
     </>

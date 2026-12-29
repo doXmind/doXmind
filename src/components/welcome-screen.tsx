@@ -1,16 +1,20 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useTranslations } from "next-intl";
 import { notify } from "@/lib/notifications";
-import { useFileStore } from "@/stores/file-store";
+import { TRANSIENT_ID_PREFIX, useFileStore } from "@/stores/file-store";
+import { usePageSessionStore } from "@/stores/page-session-store";
+import { useRecentPages } from "@/stores/recent-pages";
 import { getErrorMessage } from "@/lib/utils";
 import { storeLogger } from "@/lib/logger";
 import { useDesktopShell } from "@/hooks/use-desktop-shell";
 import { pickNativeFolder, resolveDroppedFiles } from "@/lib/native-dialog";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
-import { documentTypeFromName } from "@/lib/document-types";
+import { switchWorkspace } from "@/lib/workspace-switch";
+import { documentTypeFromName, isMarkdownFile } from "@/lib/document-types";
 import { StratigraphyWelcome } from "@/components/welcome/stratigraphy";
+import { workspaceLabel } from "@/components/welcome/compact-path";
 import type {
   WelcomeRecentFile,
   WelcomeRecentWorkspace,
@@ -22,19 +26,15 @@ const log = storeLogger.child("Welcome");
 const RECENT_FILE_LIMIT = 12;
 const RECENT_WORKSPACE_LIMIT = 8;
 
-function workspaceLabel(absolutePath: string): { name: string; parent: string } {
-  const normalized = absolutePath.replaceAll("\\", "/").replace(/\/+$/, "");
-  const parts = normalized.split("/").filter(Boolean);
-  const name = parts.pop() ?? normalized;
-  const parent = parts.length ? `/${parts.join("/")}` : "/";
-  return { name, parent };
-}
-
 export function WelcomeScreen() {
   const tSidebar = useTranslations("sidebar");
+  const t = useTranslations("welcome");
   const { isDesktop: isDesktopShell } = useDesktopShell();
 
   const recentsRaw = useFileStore((s) => s.recents);
+  const recentPages = useRecentPages((s) => s.pages);
+  const openingRecent = useRef(false);
+  const pendingOpen = useRef<{ path?: string } | null>(null);
   const openTarget = useFileStore((s) => s.openTarget);
   const rootPath = useFileStore((s) => s.rootPath);
   const openFilePath = useFileStore((s) => s.openFilePath);
@@ -43,6 +43,20 @@ export function WelcomeScreen() {
   const createFile = useFileStore((s) => s.createFile);
   const nextUntitledName = useFileStore((s) => s.nextUntitledName);
   const createTransientFile = useFileStore((s) => s.createTransientFile);
+
+  useEffect(() => {
+    return () => {
+      pendingOpen.current = null;
+    };
+  }, []);
+
+  // A new draft keeps the same workspace session. Check both the latest choice
+  // and the active editor after resolving a path and before replacing the view.
+  const beginOpen = (path?: string) => {
+    const request = { path };
+    pendingOpen.current = request;
+    return () => pendingOpen.current === request && !useFileStore.getState().currentFileId;
+  };
 
   // With a mounted folder, New creates a real Markdown file in that workspace.
   // Without one, it starts an untitled buffer and asks for a save location on
@@ -56,9 +70,17 @@ export function WelcomeScreen() {
       .slice(0, RECENT_WORKSPACE_LIMIT)
       .map((entry) => {
         const { name, parent } = workspaceLabel(entry.path);
-        return { path: entry.path, name, parent };
+        const page = recentPages.find((item) => item.root === entry.path);
+        const lastPage =
+          page &&
+          page.line > 0 &&
+          documentTypeFromName(page.path) === "markdown" &&
+          !/^(?:[a-z]:|\/)|\\|(?:^|\/)\.\.?(?:\/|$)/i.test(page.path)
+            ? page
+            : undefined;
+        return { path: entry.path, name, parent, lastPage };
       });
-  }, [recentsRaw, openTarget, rootPath]);
+  }, [recentsRaw, openTarget, rootPath, recentPages]);
 
   const recentFiles = useMemo<WelcomeRecentFile[]>(() => {
     // Only standalone files belong here — a file that lives inside a recent
@@ -100,11 +122,13 @@ export function WelcomeScreen() {
       notify.error(tSidebar("openWorkspaceRequiresDesktop"));
       return;
     }
+    const stillWanted = beginOpen();
     try {
       const selected = await pickNativeFolder(tSidebar("openFolder"));
-      if (!selected) return;
+      if (!selected || !stillWanted()) return;
       await openFolder(selected);
     } catch (error) {
+      if (!stillWanted()) return;
       log.error("Failed to open folder", error);
       const { title, description } = getErrorMessage(error);
       notify.error(title, { description });
@@ -112,6 +136,7 @@ export function WelcomeScreen() {
   };
 
   const handleCreateNew = async () => {
+    pendingOpen.current = null;
     const name = nextUntitledName();
     if (!hasWorkspace) {
       handleStartWriting();
@@ -143,15 +168,86 @@ export function WelcomeScreen() {
     }
   };
 
-  const handleOpenRecentWorkspace = async (path: string) => {
+  const resumeWorkspacePage = async (root: string, path: string) => {
+    const page = useRecentPages.getState().pages.find((p) => p.root === root && p.path === path);
+    if (!page || !(await switchWorkspace({ kind: "folder", path: root }))) return;
+
+    // This component unmounts when the folder opens. Respect later choices and Clear Recents.
+    const atHome = () => {
+      const state = useFileStore.getState();
+      return state.openTarget === "folder" && state.rootPath === root && !state.currentFileId;
+    };
+    const canResume = () => atHome() && useRecentPages.getState().pages.includes(page);
+    if (!canResume()) return;
+    const state = useFileStore.getState();
+    const file = state.files.find((item) => item.storageHandle?.relPath === path);
+    if (
+      !file ||
+      file.isFolder ||
+      file.isAsset ||
+      !isMarkdownFile(file) ||
+      file.id.startsWith(TRANSIENT_ID_PREFIX) ||
+      state.getFile(file.id) !== file
+    ) {
+      notify.error(t("resumeUnavailable"));
+      return;
+    }
+
+    // A cold open normally selects before reading. Read first so an unreadable Page
+    // leaves the workspace usable. Navigation then rechecks the disk before switching.
     try {
-      await openFolder(path);
+      await state.loadFileContent(file.id, { throwOnError: true });
+    } catch {
+      if (canResume()) notify.error(t("resumeUnavailable"));
+      return;
+    }
+    if (!canResume()) return;
+    const loaded = useFileStore.getState();
+    if (
+      !loaded.loadedContentIds.has(file.id) ||
+      loaded.getFile(file.id)?.storageHandle?.relPath !== path
+    ) {
+      notify.error(t("resumeUnavailable"));
+      return;
+    }
+    // Re-selecting home invalidates the in-flight navigation if history is cleared
+    // during its final disk check, before mounting an editor can recreate that history.
+    const stop = useRecentPages.subscribe(({ pages }) => {
+      if (!pages.length && atHome()) void state.requestCurrentFile(null);
+    });
+    try {
+      if (!(await navigateToEditorFile(file.id))) {
+        if (canResume()) notify.error(t("resumeUnavailable"));
+        return;
+      }
+      const current = useFileStore.getState();
+      if (
+        current.rootPath === root &&
+        current.currentFileId === file.id &&
+        current.getFile(file.id)?.storageHandle?.relPath === path
+      ) {
+        usePageSessionStore.getState().requestReveal(file.id, page.line, page.column);
+      }
+    } finally {
+      stop();
+    }
+  };
+
+  const handleOpenRecentWorkspace = async (path: string, resumePath?: string) => {
+    if (openingRecent.current) return;
+    pendingOpen.current = null;
+    openingRecent.current = true;
+    try {
+      if (resumePath) await resumeWorkspacePage(path, resumePath);
+      else await openFolder(path);
     } catch (error) {
       // Expected when a recent points at a deleted/moved folder — it's already
       // pruned from recents. Warn (not error) so the dev overlay stays quiet.
       log.warn("Failed to open recent workspace (removed from recents)", { path });
       const { title, description } = getErrorMessage(error);
       notify.error(title, { description });
+    } finally {
+      openingRecent.current = false;
     }
   };
 
@@ -163,16 +259,19 @@ export function WelcomeScreen() {
       notify.error(tSidebar("openWorkspaceRequiresDesktop"));
       return;
     }
+    const stillWanted = beginOpen();
     try {
       const resolved = await resolveDroppedFiles(files);
+      if (!stillWanted()) return;
       const folder = resolved.find((entry) => entry.isDirectory);
       if (folder) {
         await openFolder(folder.path);
         return;
       }
       const file = resolved.find((entry) => !entry.isDirectory);
-      if (file) await openFile(file.path);
+      if (file) await openFile(file.path, stillWanted);
     } catch (error) {
+      if (!stillWanted()) return;
       log.error("Failed to open dropped item", error);
       const { title, description } = getErrorMessage(error);
       notify.error(title, { description });
@@ -180,9 +279,12 @@ export function WelcomeScreen() {
   };
 
   const handleOpenRecentFile = async (file: WelcomeRecentFile) => {
+    if (pendingOpen.current?.path === file.absolutePath) return;
+    const stillWanted = beginOpen(file.absolutePath);
     try {
-      await openFile(file.absolutePath);
+      await openFile(file.absolutePath, stillWanted);
     } catch (error) {
+      if (!stillWanted()) return;
       // Expected when a recent points at a deleted/moved file — openFile already
       // dropped it from recents. Warn (not error) so the dev overlay stays quiet.
       log.warn("Failed to open recent file (removed from recents)", {
@@ -190,6 +292,8 @@ export function WelcomeScreen() {
       });
       const { title, description } = getErrorMessage(error);
       notify.error(title, { description });
+    } finally {
+      if (stillWanted()) pendingOpen.current = null;
     }
   };
 

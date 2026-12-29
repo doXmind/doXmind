@@ -1,112 +1,165 @@
 "use client";
 
-import { CalendarDays, FilePlus2, FolderOpen } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useState } from "react";
+import { LaunchChoice, ResumePage } from "@/components/welcome/launch-actions";
+import { compactPath, workspaceLabel } from "@/components/welcome/compact-path";
+import { ArrowRight, CalendarDays, FilePlus, FileText, FolderOpen } from "@/components/icons";
+import styles from "@/components/welcome/launch.module.css";
+import { useLocale, useTranslations } from "next-intl";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
 import { getErrorMessage } from "@/lib/utils";
 import { storeLogger } from "@/lib/logger";
 import { useFileStore } from "@/stores/file-store";
 import { notify } from "@/lib/notifications";
 import { openTodayDailyNote } from "@/lib/daily-notes";
+import { isMarkdownFile, getDisplayName } from "@/lib/document-types";
+import { useRecentPages } from "@/stores/recent-pages";
+import { usePageSessionStore } from "@/stores/page-session-store";
 
 const log = storeLogger.child("WorkspaceHome");
 
-function workspaceLabel(root: string | null): string {
-  if (!root) return "";
-  const normalized = root.replaceAll("\\", "/").replace(/\/+$/, "");
-  return normalized.split("/").filter(Boolean).pop() ?? normalized;
-}
-
 export function WorkspaceHome() {
   const t = useTranslations("workspaceHome");
+  const locale = useLocale();
   const rootPath = useFileStore((s) => s.rootPath);
   const createFile = useFileStore((s) => s.createFile);
   const nextUntitledName = useFileStore((s) => s.nextUntitledName);
-  const label = workspaceLabel(rootPath);
+  const { name: label, parent } = workspaceLabel(rootPath || t("eyebrowFallback"));
+  const scanning = useFileStore((s) => s.isLoading && !s.isSynced);
+  const [creating, setCreating] = useState(false);
+  const files = useFileStore((s) => s.files);
+  const history = useRecentPages((s) => s.pages);
+  // Stored paths are only hints. Never open an arbitrary path or recreate a missing file.
+  const recent = history
+    .filter((page) => page.root === rootPath)
+    .flatMap((page) => {
+      const file = files.find((f) => f.storageHandle?.relPath === page.path);
+      return file && !file.isFolder && !file.isAsset && isMarkdownFile(file)
+        ? [{ ...page, id: file.id, title: getDisplayName(file.name) }]
+        : [];
+    })
+    .slice(0, 4);
 
-  const handleCreateNew = async () => {
-    try {
-      const newId = await createFile(nextUntitledName(), "", null);
-      navigateToEditorFile(newId);
-    } catch (error) {
-      log.error("Failed to create workspace document", error);
-      const { title, description } = getErrorMessage(error);
-      notify.error(title, { description });
+  const [latest, ...others] = recent;
+  const resume = async (page: (typeof recent)[number]) => {
+    if (await navigateToEditorFile(page.id)) {
+      usePageSessionStore.getState().requestReveal(page.id, page.line, page.column);
     }
   };
 
-  const handleOpenDailyNote = async () => {
+  const create = async (daily: boolean) => {
+    setCreating(true);
     try {
-      await openTodayDailyNote();
+      if (daily) await openTodayDailyNote();
+      else await navigateToEditorFile(await createFile(nextUntitledName(), "", null));
     } catch (error) {
-      log.error("Failed to open Daily Note", error);
+      log.error(daily ? "Failed to open Daily Note" : "Failed to create workspace document", error);
       const { title, description } = getErrorMessage(error);
       notify.error(title, { description });
+    } finally {
+      setCreating(false);
     }
   };
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden bg-background pt-6 text-foreground">
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-8 pb-20">
-        <div className="text-[13px] text-muted-foreground" title={rootPath ?? undefined}>
-          {label ? t("eyebrow", { name: label }) : t("eyebrowFallback")}
-        </div>
-        <h1 className="mt-2 text-[30px] font-semibold leading-[1.15] tracking-[-0.022em] text-foreground">
-          {t("heading")}
-        </h1>
-        <p className="mt-3 max-w-[34rem] text-[14px] leading-relaxed text-muted-foreground">
-          {t("body")}
-        </p>
-
-        <div className="mt-9 grid gap-5 md:grid-cols-[minmax(0,1fr)_220px]">
-          <section className="min-w-0">
-            <h2 className="mb-2 text-[10.5px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
-              {t("workspaceSection")}
-            </h2>
-            <div className="rounded-lg border border-border bg-background/35 p-4">
-              <div className="flex items-start gap-3">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted/45 text-muted-foreground">
-                  <FolderOpen className="h-4 w-4" />
-                </span>
-                <div className="min-w-0">
-                  <div className="truncate text-[15px] font-semibold tracking-[-0.012em] text-foreground">
-                    {label || t("eyebrowFallback")}
-                  </div>
-                  <div className="mt-0.5 truncate text-[12.5px] text-muted-foreground">
-                    {rootPath ?? t("workspacePathFallback")}
-                  </div>
-                </div>
-              </div>
-              <p className="mt-4 border-t border-border pt-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                {t("workspaceNote")}
-              </p>
+    <div className={styles.surface} lang={locale} aria-busy={scanning || creating}>
+      <div className={styles.content}>
+        <header title={rootPath ?? undefined}>
+          <h1 className={styles.heading}>
+            <bdi>{label}</bdi>
+          </h1>
+          {parent && (
+            <div className={styles.directory}>
+              <FolderOpen className="h-4 w-4 shrink-0" />
+              <span className="truncate text-left" dir="rtl">
+                <bdi dir="ltr">{compactPath(parent)}</bdi>
+              </span>
             </div>
-          </section>
-
-          <section>
-            <h2 className="mb-2 text-[10.5px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
-              {t("quickActions")}
-            </h2>
-            <div className="space-y-2">
+          )}
+        </header>
+        {scanning ? (
+          <p role="status" className={styles.intro}>
+            {t("loading")}
+          </p>
+        ) : latest ? (
+          <>
+            <ResumePage
+              path={latest.path}
+              line={latest.line}
+              disabled={creating}
+              onClick={() => resume(latest)}
+            />
+            {others.length > 0 && (
+              <section className={styles.recents} aria-label={t("recent")}>
+                <h2>{t("recent")}</h2>
+                <ol>
+                  {others.map((page) => (
+                    <li key={page.path}>
+                      <button
+                        type="button"
+                        title={page.path}
+                        disabled={creating}
+                        aria-label={page.path + " " + t("line", { line: page.line })}
+                        onClick={() => resume(page)}
+                        className={styles.item}
+                      >
+                        <FileText className="h-[18px] w-[18px] shrink-0" />
+                        <bdi className={styles.name}>{page.title}</bdi>
+                        {page.path.includes("/") && (
+                          <span className={styles.path} dir="rtl">
+                            <bdi dir="ltr">{page.path.slice(0, page.path.lastIndexOf("/"))}</bdi>
+                          </span>
+                        )}
+                        <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">
+                          {t("line", { line: page.line })}
+                        </span>
+                        <ArrowRight className={styles.arrow} />
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            )}
+            <section className={styles.actions}>
+              <h2 className="sr-only">{t("quickActions")}</h2>
               <button
                 type="button"
-                onClick={handleCreateNew}
-                className="flex h-11 w-full items-center gap-2 rounded-lg border border-border bg-background/35 px-3 text-left text-[13.5px] font-medium text-foreground transition-colors hover:border-foreground/25 hover:bg-muted/35 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                onClick={() => create(false)}
+                disabled={creating}
+                className={styles.action}
               >
-                <FilePlus2 className="h-4 w-4 text-muted-foreground" />
+                <FilePlus className="h-4 w-4" />
                 {t("newDocument")}
               </button>
               <button
                 type="button"
-                onClick={() => void handleOpenDailyNote()}
-                className="flex h-11 w-full items-center gap-2 rounded-lg border border-border bg-background/35 px-3 text-left text-[13.5px] font-medium text-foreground transition-colors hover:border-foreground/25 hover:bg-muted/35 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                onClick={() => create(true)}
+                disabled={creating}
+                className={styles.action}
               >
-                <CalendarDays className="h-4 w-4 text-muted-foreground" />
+                <CalendarDays className="h-4 w-4" />
                 {t("dailyNote")}
               </button>
-            </div>
+            </section>
+          </>
+        ) : (
+          <section className={styles.choices} aria-label={t("quickActions")}>
+            <LaunchChoice
+              kind="write"
+              label={t("newDocument")}
+              detail={t("workspaceNote")}
+              onClick={() => create(false)}
+              disabled={creating}
+            />
+            <LaunchChoice
+              kind="daily"
+              label={t("dailyNote")}
+              detail={t("dailyNoteDetail")}
+              onClick={() => create(true)}
+              disabled={creating}
+            />
           </section>
-        </div>
+        )}
       </div>
     </div>
   );

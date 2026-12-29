@@ -51,13 +51,6 @@ for (const fixture of KIND_FIXTURES.filter((candidate) => candidate.word !== nul
   test(`${fixture.label}: a drag across a word selects it when the Block is NOT yet active`, async ({
     page,
   }) => {
-    // A table is the last kind whose preview is not a linear rendering of its source: a grid has no
-    // point-to-offset mapping, and its cells carry individual offsets instead, which yields a caret
-    // but not a range. The callout and toggle that used to sit here now declare per-fragment source
-    // offsets and pass. Delete this when the table gains in-place cell editing.
-    if (fixture.kind === "table") {
-      test.fail();
-    }
     await openPage(page, "Sel", `${fixture.source}\n`);
     const row = rows(page).first();
     await clickAway(page);

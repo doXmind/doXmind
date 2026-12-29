@@ -11,6 +11,7 @@ export interface DesktopEvent<T = unknown> {
  */
 export interface DesktopBridge {
   platform: DesktopPlatform;
+  preferences?: Record<string, { state: Record<string, unknown>; version: number }>;
   invoke<T>(command: string, payload?: Record<string, unknown>): Promise<T>;
   listen<T>(event: string, callback: (event: DesktopEvent<T>) => void): () => void;
   getPathForFile(file: File): string | null;

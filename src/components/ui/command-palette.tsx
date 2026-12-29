@@ -2,11 +2,37 @@
 
 import * as React from "react";
 import { useTranslations } from "next-intl";
-import { WORKSPACE_COMMANDS, formatBinding } from "@/lib/commands";
+import {
+  WORKSPACE_COMMANDS,
+  formatBinding,
+  referencePageId,
+  viewReferencesCommand,
+} from "@/lib/commands";
 import { bindingFor, useHotkeysStore } from "@/stores/hotkeys-store";
 import { createPortal } from "react-dom";
-import { ArrowRight, FilePlus, FileText, Keyboard, Palette, Search, X } from "lucide-react";
+import {
+  ArrowRight,
+  CalendarDays,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FilePlus,
+  FindPage,
+  Focus,
+  Keyboard,
+  Command,
+  Contrast,
+  Palette,
+  PanelLeft,
+  PenLine,
+  References,
+  Search,
+  SwitchPages,
+  X,
+  type WorkspaceIcon,
+} from "@/components/icons";
+import { DocumentGlyph } from "@/components/icons/document-glyphs";
 import { cn, formatShortcut } from "@/lib/utils";
+import { captureKeyboardFocus } from "@/lib/keyboard-focus";
 import { MENU_PANEL_CLASS, MENU_ROW_CLASS } from "@/components/ui/dropdown-menu";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
 import { useFileStore } from "@/stores/file-store";
@@ -32,14 +58,23 @@ interface CommandItem {
   score?: number;
 }
 
-const CATEGORY_LABELS: Record<string, string> = {
-  searchFiles: "Files",
-  file: "Files",
-  navigation: "Navigation",
-  view: "View",
-  action: "Actions",
-};
 const MIN_CONTENT_SEARCH_CHARS = 2;
+
+const commandIcons = new Map<string, WorkspaceIcon>([
+  ["new-page", FilePlus],
+  ["daily-note", CalendarDays],
+  ["command-palette", Command],
+  ["quick-switcher", SwitchPages],
+  ["view-references", References],
+  ["find-in-page", FindPage],
+  ["find-and-replace", PenLine],
+  ["fold-all", ChevronsDownUp],
+  ["unfold-all", ChevronsUpDown],
+  ["toggle-sidebar", PanelLeft],
+  ["toggle-focus-mode", Focus],
+  ["toggle-high-contrast", Contrast],
+  ["keyboard-shortcuts", Keyboard],
+]);
 
 export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   if (!open) return null;
@@ -56,21 +91,26 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = React.useState("");
   const [selectedIndex, setSelectedIndex] = React.useState(0);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const composing = React.useRef(false);
   const listRef = React.useRef<HTMLDivElement>(null);
 
   const files = useFileStore((s) => s.files);
+  const canViewReferences = useFileStore((s) => referencePageId(s) !== null);
   const { currentTheme, toggleBaseMode } = useThemeManager();
 
   // Build commands list
   const commands = React.useMemo<CommandItem[]>(() => {
     // Every registered command, not a hand-kept subset: the palette used to offer five of the
     // roughly forty actions the app could perform, and nothing said which five or why.
-    const baseCommands: CommandItem[] = WORKSPACE_COMMANDS.map((command) => {
+    const baseCommands: CommandItem[] = WORKSPACE_COMMANDS.filter(
+      (command) => command !== viewReferencesCommand || canViewReferences
+    ).map((command) => {
       const binding = bindingFor(command, overrides);
+      const Icon = commandIcons.get(command.id) ?? Search;
       return {
         id: command.id,
         label: tCommands(command.labelKey),
-        icon: <CommandIcon category={command.category} />,
+        icon: <Icon className="h-4 w-4" />,
         shortcut: binding ? [formatBinding(binding, isMac)] : undefined,
         category: command.category === "editor" ? "action" : command.category,
         action: () => {
@@ -97,11 +137,11 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
 
     // Add file navigation commands
     const fileCommands: CommandItem[] = files
-      .filter((file) => !file.isAsset)
+      .filter((file) => !file.isAsset && !file.isFolder)
       .map((file) => ({
         id: `file-${file.id}`,
         label: file.name,
-        icon: <FileText className="h-4 w-4" />,
+        icon: <DocumentGlyph file={file} className="h-4 w-4" />,
         category: "navigation" as const,
         action: () => {
           navigateToEditorFile(file.id);
@@ -111,7 +151,17 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
       }));
 
     return [...baseCommands, ...fileCommands];
-  }, [t, tCommands, overrides, isMac, files, onClose, currentTheme.baseMode, toggleBaseMode]);
+  }, [
+    t,
+    tCommands,
+    overrides,
+    isMac,
+    files,
+    canViewReferences,
+    onClose,
+    currentTheme.baseMode,
+    toggleBaseMode,
+  ]);
 
   // Filter commands based on query
   const filteredCommands = React.useMemo(() => {
@@ -161,7 +211,7 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
       {
         id: "search-workspace-escalate",
         label: t("searchAllFiles", { query: trimmed }),
-        icon: <FileText className="h-4 w-4" />,
+        icon: <Search className="h-4 w-4" />,
         category: "searchFiles" as const,
         action: () => {
           openSidebarSearch(trimmed);
@@ -176,58 +226,31 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
   const groupedCommands = React.useMemo(() => {
     const groups: Record<string, CommandItem[]> = {};
 
-    // Add search results first (only when query exists)
-    if (query.trim()) {
-      if (searchFileCommands.length > 0) {
-        groups["searchFiles"] = searchFileCommands;
-      }
-    }
-
-    // Then add filtered commands
+    // Enter executes the matching command. Workspace search is a fallback.
     for (const cmd of filteredCommands) {
       if (!groups[cmd.category]) {
         groups[cmd.category] = [];
       }
       groups[cmd.category].push(cmd);
     }
+    if (searchFileCommands.length) groups["searchFiles"] = searchFileCommands;
 
     return groups;
-  }, [filteredCommands, searchFileCommands, query]);
+  }, [filteredCommands, searchFileCommands]);
 
   // Flatten for keyboard navigation
   const flattenedCommands = React.useMemo(() => {
     return Object.values(groupedCommands).flat();
   }, [groupedCommands]);
 
-  // Reset selection when query changes
-  React.useEffect(() => {
-    setSelectedIndex(0);
-  }, [query]);
-
-  // Focus input when opened, clear search state.
-  //
-  // The portal below used to be gated behind a `mounted` flag flipped in an
-  // effect — the usual client-only guard for `createPortal`. The palette does
-  // not need it: it is `import()`ed from an effect and can only ever mount in a
-  // browser. The gate cost a wasted render, and it made this focus a race. On
-  // the commit where `mounted` was still false the component rendered null, so
-  // `inputRef.current` was empty when this effect ran, and the
-  // `requestAnimationFrame` it used to schedule could fire before the `mounted`
-  // re-render had put the input in the DOM. Focus was then dropped silently and
-  // never retried: the dialog sat open with the caret still in the Page behind
-  // it, and everything the user typed went into their Markdown instead of the
-  // search box. The 300ms Suspense throttle on the old `next/dynamic` mount hid
-  // this, because a commit landing after 300ms of an idle main thread always won
-  // the race. Once the palette opened promptly the input took focus 3 times in
-  // 10 first-opens. Rendering the portal on the first commit means the ref is
-  // live by the time this effect runs: 10/10, with no frame to lose.
-  React.useEffect(() => {
-    setQuery("");
-    setSelectedIndex(0);
+  // Capture the editor selection and take input before the first frame.
+  React.useLayoutEffect(() => {
+    const restore = captureKeyboardFocus();
     // Only auto-focus on desktop to avoid keyboard popup on mobile
     if (window.innerWidth >= 768) {
       inputRef.current?.focus();
     }
+    return restore;
   }, []);
 
   // Scroll selected item into view
@@ -240,6 +263,10 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
 
   // Handle keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    // Tab can move focus to Close or a command. Let that button own Enter,
+    // even if a different command is highlighted under the pointer.
+    if (e.key !== "Escape" && e.target !== inputRef.current) return;
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();
@@ -277,7 +304,7 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
       onClick={handleBackdropClick}
     >
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-background/80 backdrop-blur-sm" aria-hidden="true" />
+      <div className="workspace-scrim pointer-events-none absolute inset-0" aria-hidden="true" />
 
       {/* Command palette */}
       <div
@@ -294,7 +321,6 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
           // The menus' 6px lives on this dialog's list instead — the header and
           // footer are full-bleed rows with their own divider.
           "p-0",
-          "animate-in fade-in-0 zoom-in-95 slide-in-from-top-2",
           "overflow-hidden",
           // Mobile: add horizontal margin
           "mx-4 md:mx-0"
@@ -309,7 +335,19 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={() => {
+              composing.current = false;
+            }}
+            onBlur={() => {
+              composing.current = false;
+            }}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
             placeholder={t("placeholder")}
             className={cn(
               "flex-1 bg-transparent text-base md:text-sm",
@@ -323,7 +361,7 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
             type="button"
             onClick={onClose}
             className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[20ms] ease-in hover:bg-accent hover:text-foreground"
-            aria-label="Close"
+            aria-label={t("close")}
           >
             <X className="h-4 w-4" />
           </button>
@@ -344,7 +382,7 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
             Object.entries(groupedCommands).map(([category, items]) => (
               <div key={category} className="mb-2 last:mb-0">
                 <div className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
-                  {CATEGORY_LABELS[category] || category}
+                  {t(`groups.${category === "searchFiles" ? "file" : category}`)}
                 </div>
                 {items.map((cmd) => {
                   const currentIndex = globalIndex++;
@@ -361,17 +399,16 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
                         // square-cornered row, and 36px on the two rows that
                         // carried a bordered ⌘ chip.
                         MENU_ROW_CLASS,
-                        "gap-2",
-                        // `--sidebar-active` is #ffffff — an elevated pill against the sidebar's
-                        // tinted ground, but invisible on this panel, which is bg-popover (also
-                        // #ffffff). The keyboard-selected row painted nothing. Use the same
-                        // `accent` fill every other menu row in the app uses.
+                        "gap-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                         isSelected
                           ? "bg-accent text-accent-foreground"
                           : "text-foreground hover:bg-accent"
                       )}
                       onClick={() => cmd.action()}
-                      onMouseEnter={() => setSelectedIndex(currentIndex)}
+                      onFocus={() => setSelectedIndex(currentIndex)}
+                      // Filtering moves options under a stationary pointer. Only a real
+                      // pointer move should override the keyboard's first match.
+                      onMouseMove={() => setSelectedIndex(currentIndex)}
                     >
                       <span className="flex-shrink-0 text-muted-foreground">{cmd.icon}</span>
                       <div className="min-w-0 flex-1">
@@ -412,25 +449,17 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
             <kbd className="text-ui-xs mr-1 inline-flex h-4 items-center rounded border border-border bg-muted px-1 font-medium">
               ↑↓
             </kbd>
-            to navigate
+            {t("navigate")}
           </span>
           <span className="text-xs text-muted-foreground">
             <kbd className="text-ui-xs mr-1 inline-flex h-4 items-center rounded border border-border bg-muted px-1 font-medium">
               ↵
             </kbd>
-            to select
+            {t("select")}
           </span>
         </div>
       </div>
     </div>,
     document.body
   );
-}
-
-/** One glyph per category, so the list reads as groups without a header per row. */
-function CommandIcon({ category }: { category: string }) {
-  if (category === "file") return <FilePlus className="h-4 w-4" />;
-  if (category === "view") return <Palette className="h-4 w-4" />;
-  if (category === "editor") return <Keyboard className="h-4 w-4" />;
-  return <Search className="h-4 w-4" />;
 }

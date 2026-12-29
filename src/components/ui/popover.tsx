@@ -168,13 +168,18 @@ export function PopoverContent({
         // The panel class carries the menus' 6px row padding; a popover's
         // content sets its own, so keep the historical zero default here.
         "p-0",
-        "animate-in fade-in-0 zoom-in-95",
+        "pointer-surface",
         align === "start" && "left-0",
         align === "center" && "left-1/2 -translate-x-1/2",
         align === "end" && "right-0",
         className
       )}
-      style={positionStyles}
+      style={{
+        ...positionStyles,
+        transformOrigin:
+          (align === "start" ? "left" : align === "end" ? "right" : "center") +
+          (side === "top" ? " bottom" : " top"),
+      }}
       {...props}
     >
       {children}

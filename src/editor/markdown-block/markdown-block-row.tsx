@@ -1,17 +1,19 @@
 "use client";
 
 import {
+  Check,
   ChevronRight,
   FileText,
   Info,
   Lightbulb,
-  Link as LinkIcon,
+  Link2,
   Loader2,
   MessageSquareWarning,
   OctagonAlert,
   TriangleAlert,
-  type LucideIcon,
-} from "lucide-react";
+  type WorkspaceIcon,
+} from "@/components/icons";
+import { useLayoutStore } from "@/stores/layout-store";
 import { createPortal } from "react-dom";
 import {
   type ChangeEvent,
@@ -23,8 +25,10 @@ import {
   type KeyboardEvent,
   memo,
   type ReactNode,
+  type Ref,
   useContext,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -52,6 +56,7 @@ import {
   orderedListDisplayOrdinals,
 } from "@/editor/markdown-block/markdown-block-source";
 import { hasDesktopBridge, invokeDesktop } from "@/lib/native-shell";
+import { writeClipboardText } from "@/lib/clipboard";
 import { MENU_PANEL_CLASS } from "@/components/ui/dropdown-menu";
 import { InlineImageChip } from "@/editor/markdown-block/inline-image-chip";
 import { SlashCommandIcon } from "@/editor/markdown-block/slash-command-icon";
@@ -195,12 +200,13 @@ interface MarkdownBlockRowProps {
    */
   listOrdinal?: number;
   active: boolean;
+  caretReader?: Ref<() => number>;
   autoFocusEditor?: boolean;
   /** The find bar's current match in this Block, if the current match is in this Block. */
   searchHighlight?: { anchor: number; head: number };
   keyboardEntry?: boolean;
   blockSelected?: boolean;
-  blockSelectionFocus?: boolean;
+  selectionFocusIndex?: number;
   dropBefore?: boolean;
   /**
    * Where the caret belongs when this Block takes it, and — when a vertical crossing is what put it
@@ -232,7 +238,7 @@ interface MarkdownBlockRowProps {
   onImportImages?: (blockId: string, from: number, to: number, files: readonly File[]) => void;
   onCompositionStart: (blockId: string) => void;
   onCompositionEnd: (blockId: string) => void;
-  onSplit: (blockId: string, from: number, to: number) => void;
+  onSplit: (blockId: string, anchor: number, head: number) => void;
   onMergeBackward: (blockId: string) => void;
   onMergeForward?: (blockId: string) => void;
   /**
@@ -418,11 +424,12 @@ function MarkdownBlockRowView({
   canMoveUp,
   canMoveDown,
   active,
+  caretReader,
   autoFocusEditor = true,
   searchHighlight,
   keyboardEntry = true,
   blockSelected = false,
-  blockSelectionFocus = false,
+  selectionFocusIndex,
   dropBefore = false,
   selection,
   onActivate,
@@ -469,6 +476,7 @@ function MarkdownBlockRowView({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editorId = `native-block-editor-${block.id}`;
   const slashListboxId = `${editorId}-slash`;
+  const wikiListboxId = `${editorId}-wiki`;
   const descriptionId = NATIVE_BLOCK_SHORTCUTS_ID;
   const rawSource = editableMarkdownBlockSource(block.raw);
   const editingProjection = useMemo(() => createBlockEditingProjection(block), [block]);
@@ -526,9 +534,12 @@ function MarkdownBlockRowView({
     anchor: source.length,
     head: source.length,
   });
+  // The inline editor has already mapped the visible DOM caret through Markdown delimiters.
+  // Keep that head available after a dialog has moved the browser selection elsewhere.
+  useImperativeHandle(caretReader, () => () => editorSelectionRef.current.head, []);
   const sourceLengthRef = useRef(source.length);
   sourceLengthRef.current = source.length;
-  const pendingClickOffsetRef = useRef<number | null>(null);
+  const contentPressRef = useRef<{ anchor: number; x: number; y: number } | null>(null);
   /** Where a press landed when it hit the row's own spacing rather than any child of it. */
   const rowPressRef = useRef<{ x: number; y: number } | null>(null);
   /**
@@ -539,7 +550,7 @@ function MarkdownBlockRowView({
    * the effect scrolls at all.
    */
   const pointerActivatedRef = useRef(false);
-  const composingRef = useRef(false);
+  const composingTargetRef = useRef<EventTarget | null>(null);
   /**
    * The textarea's own value while an IME composition is open.
    *
@@ -608,6 +619,15 @@ function MarkdownBlockRowView({
   );
   // Stays open with zero matches so Enter cannot silently split the Block behind an open menu.
   const slashMenuOpen = slashStart !== null && dismissedSlashStart !== slashStart;
+  // Both menus leave the caret in the authoring surface, including in formatted paragraphs.
+  const listboxId = wikiMenuOpen ? wikiListboxId : slashListboxId;
+  const menuOpen = wikiMenuOpen || slashMenuOpen;
+  const activeOptionId =
+    wikiMenuOpen && wikiMatches[wikiIndex]
+      ? `${wikiListboxId}-${wikiIndex}`
+      : slashMenuOpen && slashCommands[slashIndex]
+        ? `${slashListboxId}-${slashCommands[slashIndex].id}`
+        : undefined;
   const activeListItem = listItemPreview(rawSource, block.kind, listOrdinal);
   // Parsed once per render and addressed by row and column, never held as state: a cell's offsets
   // shift as soon as an earlier cell grows by a character.
@@ -887,7 +907,8 @@ function MarkdownBlockRowView({
     if (restoredSelection) {
       const anchor = Math.min(restoredSelection.anchor, textarea.value.length);
       const head = Math.min(restoredSelection.head, textarea.value.length);
-      textarea.setSelectionRange(anchor, head);
+      if (anchor > head) textarea.setSelectionRange(head, anchor, "backward");
+      else textarea.setSelectionRange(anchor, head);
     } else {
       textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     }
@@ -932,9 +953,11 @@ function MarkdownBlockRowView({
     row?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
 
-  useEffect(() => {
-    if (blockSelectionFocus) rowRef.current?.focus();
-  }, [blockSelectionFocus]);
+  // A drag keeps the same selection but leaves focus on the grip. Return keyboard
+  // commands to the selected row at its new position.
+  useLayoutEffect(() => {
+    if (selectionFocusIndex !== undefined) rowRef.current?.focus();
+  }, [selectionFocusIndex]);
 
   /**
    * Sit the gutter on the Block's first line, measured rather than declared.
@@ -1010,10 +1033,16 @@ function MarkdownBlockRowView({
 
   useEffect(() => {
     if (!active || sourceOnly) setInlineSelection(null);
+    // The same row id may be reused on another Page. A draft and its
+    // selection belong to the editing session that opened the popover.
+    if (!active) {
+      linkEditorReturnRef.current = null;
+      setLinkEditor(null);
+    }
   }, [active, sourceOnly]);
 
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
-    if (composingRef.current) {
+    if (composingTargetRef.current === event.currentTarget) {
       // Track the DOM value so React's controlled value keeps matching it, but issue no command:
       // an IME composition is one edit, committed once at `compositionend`.
       setComposingValue(event.target.value);
@@ -1038,7 +1067,6 @@ function MarkdownBlockRowView({
   ) => {
     const from = Math.min(editorSelection.anchor, editorSelection.head);
     const to = Math.max(editorSelection.anchor, editorSelection.head);
-    if (event.nativeEvent.isComposing) return;
     // Boundary tests must run in the offsets the user can actually see. The semantic surface
     // hides Markdown delimiters, so source offset 2 of `**bold**` is visible offset 0 — testing
     // `from === 0` there makes every boundary key silently do nothing.
@@ -1222,14 +1250,21 @@ function MarkdownBlockRowView({
       }
       return;
     }
+    // The anchor can sit at the edge while Shift+Arrow is shrinking a selection.
+    // Only crossing with the moving end should promote it to a whole Block range.
+    const backward =
+      event.currentTarget instanceof HTMLTextAreaElement
+        ? event.currentTarget.selectionDirection === "backward"
+        : editorSelection.head < editorSelection.anchor;
+    const visibleHead = backward ? visibleRange.from : visibleRange.to;
     if (
       onExtendSelectionToBlock &&
       event.shiftKey &&
       !event.metaKey &&
       !event.ctrlKey &&
       !event.altKey &&
-      ((event.key === "ArrowUp" && visibleRange.from === 0) ||
-        (event.key === "ArrowDown" && visibleRange.to === visibleLength))
+      ((event.key === "ArrowUp" && visibleHead === 0) ||
+        (event.key === "ArrowDown" && visibleHead === visibleLength))
     ) {
       // The head has run out of text in this direction, so keep extending into the next Block.
       const direction = event.key === "ArrowUp" ? -1 : 1;
@@ -1333,6 +1368,24 @@ function MarkdownBlockRowView({
       // there would tear `**bold**` into `**` and `bold**`. Snap to the Block's source edges.
       if (atVisibleStart) onSplit(block.id, 0, 0);
       else if (atVisibleEnd) onSplit(block.id, source.length, source.length);
+      else if (useSemanticInlineEditor && visibleRange.from === visibleRange.to) {
+        // At a mark's edge the same visible caret can sit on either side of its
+        // delimiters. Split where both halves still render exactly the text shown.
+        const offset = visibleRange.from;
+        const left = inlineProjection.visibleOffsetToSource(offset, "backward");
+        const right = inlineProjection.visibleOffsetToSource(offset, "forward");
+        const at =
+          left === right
+            ? left
+            : ([left, right].find(
+                (edge) =>
+                  projectMarkdownInline(source.slice(0, edge)).visibleText ===
+                    inlineProjection.visibleText.slice(0, offset) &&
+                  projectMarkdownInline(source.slice(edge)).visibleText ===
+                    inlineProjection.visibleText.slice(offset)
+              ) ?? from);
+        onSplit(block.id, at, at);
+      } else if (backward) onSplit(block.id, to, from);
       else onSplit(block.id, from, to);
       return;
     }
@@ -1552,12 +1605,32 @@ function MarkdownBlockRowView({
       // the attribute at all, or the two writers would fight over it every time a row re-renders.
       aria-describedby={descriptionId}
       aria-current={active ? "true" : undefined}
-      tabIndex={blockSelectionFocus || (!active && block.editable && keyboardEntry) ? 0 : -1}
+      tabIndex={
+        selectionFocusIndex !== undefined || (!active && block.editable && keyboardEntry) ? 0 : -1
+      }
       style={
         {
           marginLeft: `calc(-4rem + ${(block.depth ?? 0) * 1.5}rem)`,
         } satisfies CSSProperties
       }
+      onCompositionStartCapture={(event) => {
+        composingTargetRef.current = event.target;
+      }}
+      onCompositionEndCapture={() => {
+        composingTargetRef.current = null;
+      }}
+      onKeyDownCapture={(event) => {
+        // A table cell or callout handles Enter before handing keys back to the row. Keep IME
+        // keys out of those handlers while preserving the browser's own candidate selection.
+        // At the composition boundary the only signal can be the IME process key (229).
+        if (
+          composingTargetRef.current === event.target ||
+          event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229
+        ) {
+          event.stopPropagation();
+        }
+      }}
       onKeyDown={(event) => {
         if (event.target === event.currentTarget && blockSelected) {
           onBlockSelectionKeyDown?.(block.id, event);
@@ -1663,14 +1736,14 @@ function MarkdownBlockRowView({
             canMoveDown={canMoveDown}
             canTurnInto={block.editable && !sourceOnly}
             draggable
-            buttonTabIndex={active || blockSelectionFocus ? 0 : -1}
+            buttonTabIndex={active || selectionFocusIndex !== undefined ? 0 : -1}
             describedBy={descriptionId}
             onMenuOpenChange={setControlsMenuOpen}
             onAdd={(placement) => onInsertAfter(block.id, placement)}
             onInsertKind={(kind, placement) => onInsertAfter(block.id, placement, kind)}
             onTurnInto={(kind, level) => onSetKind(block.id, kind, level)}
             onCopyMarkdown={() =>
-              onCopyMarkdown ? onCopyMarkdown(block.id) : navigator.clipboard?.writeText(block.raw)
+              onCopyMarkdown ? onCopyMarkdown(block.id) : writeClipboardText(block.raw)
             }
             onDuplicate={() => onDuplicate(block.id)}
             onMoveUp={() => onMove(block.id, -1)}
@@ -1698,6 +1771,7 @@ function MarkdownBlockRowView({
           // clicking into the middle of a paragraph silently jumps to its end.
           // `> 0` rather than `!== 0`, so a synthesised event with no `button` still counts as
           // primary instead of being silently ignored.
+          contentPressRef.current = null;
           if (active || !block.editable || event.button > 0 || event.shiftKey) return;
           if ((event.target as HTMLElement | null)?.closest("a,button,input,label")) return;
           // A table renders as a grid, so a plain caret hit-test would land nowhere useful. Each
@@ -1705,19 +1779,17 @@ function MarkdownBlockRowView({
           const tableCell = (event.target as HTMLElement | null)?.closest<HTMLElement>(
             "[data-table-cell]"
           );
-          if (tableCell) {
-            pendingClickOffsetRef.current = Number(tableCell.dataset.tableCell);
-            return;
-          }
-          const offset = sourceOffsetAtPoint(
-            event.clientX,
-            event.clientY,
-            event.currentTarget,
-            source,
-            sourceOnly ? null : inlineProjection
-          );
-          if (offset === null) return;
-          pendingClickOffsetRef.current = offset;
+          const { clientX: x, clientY: y } = event;
+          const anchor = tableCell
+            ? Number(tableCell.dataset.tableCell)
+            : sourceOffsetAtPoint(
+                x,
+                y,
+                event.currentTarget,
+                source,
+                sourceOnly ? null : inlineProjection
+              );
+          if (anchor !== null) contentPressRef.current = { anchor, x, y };
         }}
         onClick={(event) => {
           // Inside the Block being edited, Shift+click is the browser's own "extend the text
@@ -1728,9 +1800,9 @@ function MarkdownBlockRowView({
             return;
           }
           if (!active && block.editable) {
-            const anchor = pendingClickOffsetRef.current;
-            pendingClickOffsetRef.current = null;
-            if (anchor === null) {
+            const press = contentPressRef.current;
+            contentPressRef.current = null;
+            if (!press) {
               pointerActivatedRef.current = true;
               onActivate(block.id);
               return;
@@ -1747,15 +1819,20 @@ function MarkdownBlockRowView({
             const fromTableCell = (event.target as HTMLElement | null)?.closest(
               "[data-table-cell]"
             );
-            const head = fromTableCell
-              ? anchor
-              : (sourceOffsetAtPoint(
-                  event.clientX,
-                  event.clientY,
-                  event.currentTarget,
-                  source,
-                  sourceOnly ? null : inlineProjection
-                ) ?? anchor);
+            // Chromium rounds click coordinates to CSS pixels. Hit-testing that rounded
+            // point can select a neighbouring glyph even when the pointer never moved.
+            const { anchor, x, y } = press;
+            const moved = Math.abs(event.clientX - x) >= 1 || Math.abs(event.clientY - y) >= 1;
+            const head =
+              moved && !fromTableCell
+                ? (sourceOffsetAtPoint(
+                    event.clientX,
+                    event.clientY,
+                    event.currentTarget,
+                    source,
+                    sourceOnly ? null : inlineProjection
+                  ) ?? anchor)
+                : anchor;
             pointerActivatedRef.current = true;
             onActivate(block.id, { anchor, head });
           }
@@ -1818,6 +1895,9 @@ function MarkdownBlockRowView({
                 <SemanticInlineEditor
                   id={editorId}
                   describedBy={descriptionId}
+                  listboxId={listboxId}
+                  menuOpen={menuOpen}
+                  activeOptionId={activeOptionId}
                   source={source}
                   selection={restoredSelection}
                   autoFocus={autoFocusEditor}
@@ -1870,19 +1950,9 @@ function MarkdownBlockRowView({
                   aria-label="Markdown block"
                   aria-describedby={descriptionId}
                   aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Meta+D Control+D Meta+Shift+Backspace Control+Shift+Backspace"
-                  // The slash panel never takes focus — the caret has to stay where the command
-                  // will be written — so without these the panel was inaudible: a screen reader
-                  // announced neither that it had opened nor which command the arrows were moving
-                  // over, because nothing on the focused element pointed at it. Deliberately no
-                  // `role="combobox"` and no `aria-expanded`: this surface is a real textarea whose
-                  // multi-line editing behaviour is the point, and the role does not support them.
                   aria-haspopup="listbox"
-                  aria-controls={slashMenuOpen ? slashListboxId : undefined}
-                  aria-activedescendant={
-                    slashMenuOpen && slashCommands[slashIndex]
-                      ? `${slashListboxId}-${slashCommands[slashIndex].id}`
-                      : undefined
-                  }
+                  aria-controls={menuOpen ? listboxId : undefined}
+                  aria-activedescendant={activeOptionId}
                   data-native-block-editor
                   className={`native-block-textarea block min-w-0 flex-1 resize-none overflow-hidden bg-transparent outline-none ${
                     sourceOnly ? "font-mono" : ""
@@ -1895,14 +1965,12 @@ function MarkdownBlockRowView({
                   onChange={handleChange}
                   onPaste={handlePaste}
                   onCompositionStart={(event) => {
-                    composingRef.current = true;
                     setInlineSelection(null);
                     setComposingValue(event.currentTarget.value);
                     onCompositionStart(block.id);
                   }}
                   onCompositionUpdate={(event) => setComposingValue(event.currentTarget.value)}
                   onCompositionEnd={(event) => {
-                    composingRef.current = false;
                     const settled = event.currentTarget.value;
                     const caret = event.currentTarget.selectionEnd;
                     setComposingValue(null);
@@ -1920,12 +1988,16 @@ function MarkdownBlockRowView({
                   }}
                   onKeyDown={handleTextareaKeyDown}
                   onKeyUp={(event) => {
-                    if (event.nativeEvent.isComposing) return;
+                    if (
+                      composingTargetRef.current === event.currentTarget ||
+                      event.nativeEvent.isComposing
+                    )
+                      return;
                     updateInlineSelection(event.currentTarget);
                   }}
                   onMouseUp={(event) => updateInlineSelection(event.currentTarget)}
                   onSelect={(event) => {
-                    if (composingRef.current) return;
+                    if (composingTargetRef.current === event.currentTarget) return;
                     updateInlineSelection(event.currentTarget);
                   }}
                 />
@@ -1969,7 +2041,7 @@ function MarkdownBlockRowView({
                       onCommit={(url) => {
                         linkEditorReturnRef.current = null;
                         setLinkEditor(null);
-                        if (url.trim()) onEditLink?.(block.id, linkEditor.from, linkEditor.to, url);
+                        onEditLink?.(block.id, linkEditor.from, linkEditor.to, url);
                       }}
                     />
                   </div>,
@@ -2101,6 +2173,7 @@ function MarkdownBlockRowView({
               ? createPortal(
                   <div
                     ref={wikiListRef}
+                    id={wikiListboxId}
                     role="listbox"
                     aria-label="Wiki link targets"
                     // Same exemption as the slash panel: portalled onto `document.body`, so without
@@ -2119,6 +2192,7 @@ function MarkdownBlockRowView({
                     {wikiMatches.map((page, pageIndex) => (
                       <button
                         key={page.id}
+                        id={`${wikiListboxId}-${pageIndex}`}
                         type="button"
                         role="option"
                         tabIndex={-1}
@@ -2134,6 +2208,9 @@ function MarkdownBlockRowView({
                           }
                         }}
                       >
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
+                          <FileText className="h-4 w-4" aria-hidden="true" />
+                        </span>
                         <span className="min-w-0 flex-1 truncate text-sm">{page.name}</span>
                         {page.folder ? (
                           <span className="min-w-0 max-w-[45%] shrink truncate text-[11px] text-muted-foreground">
@@ -2207,7 +2284,7 @@ function sameRowSelection(
 /**
  * Whether a row can skip re-rendering.
  *
- * `MarkdownBlockDocument.getSnapshot()` rebuilds every Block view on every call, so each row's
+ * Each document revision rebuilds every Block view, so each row's
  * `block` is a fresh object after every keystroke and a plain shallow `memo` could never skip
  * anything: one character re-ran `createBlockEditingProjection` and `projectMarkdownInline` for all
  * N rows, which is why typing latency grew with document length.
@@ -2288,6 +2365,9 @@ function wikiLinkRunAt(source: string, caret: number): MarkdownWikiLinkRun | nul
     // A `]` between the caret and the `[[` closes the run, whichever half of `]]` it is.
     if (char === "]") return null;
     if (char !== "[" || source[index - 1] !== "[") continue;
+    // A caret inside an existing label can sit just before the hidden closing
+    // brackets. Completing it again would leave the original brackets behind.
+    if (/^[^\[\]\r\n]*\]\]/.test(source.slice(end))) return null;
     return { start: index - 1, end, query: source.slice(index + 1, end) };
   }
   return null;
@@ -2303,6 +2383,8 @@ function slashRunAt(source: string, caret: number): MarkdownSlashRun | null {
       continue;
     }
     const previous = index > 0 ? source[index - 1] : "";
+    // A workspace-root Wiki path can still be under the caret after completion.
+    if (previous === "[" && source[index - 2] === "[") return null;
     if (previous && !/[\s(（【[「]/.test(previous)) return null;
     return { start: index, end, query: source.slice(index + 1, end) };
   }
@@ -2453,7 +2535,7 @@ function autosizeTextarea(textarea: HTMLTextAreaElement): void {
  */
 const CALLOUT_STYLES: Record<
   string,
-  { icon: LucideIcon; label: string; container: string; accent: string }
+  { icon: WorkspaceIcon; label: string; container: string; accent: string }
 > = {
   note: {
     icon: Info,
@@ -2542,15 +2624,17 @@ function LinkEditPopover({
 }) {
   const [draft, setDraft] = useState(url);
   const inputRef = useRef<HTMLInputElement>(null);
+  const canApply = draft.trim().length > 0;
+  const chinese = useLayoutStore((state) => state.locale === "zh");
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     inputRef.current?.select();
   }, []);
 
   return (
     <div
       role="group"
-      aria-label="Link destination"
+      aria-label={chinese ? "链接目标" : "Link destination"}
       style={{
         position: "fixed",
         top: position.top - 8,
@@ -2558,35 +2642,37 @@ function LinkEditPopover({
         transform: "translate(-50%, -100%)",
         zIndex: 50,
       }}
-      className="flex h-9 items-center gap-1 rounded-[10px] bg-popover p-1 text-popover-foreground shadow-[0_20px_24px_rgba(25,25,25,0.05),0_5px_8px_rgba(25,25,25,0.027),0_0_0_1px_hsl(var(--border))]"
+      className="flex h-9 items-center gap-1 rounded-[10px] bg-popover p-1 text-popover-foreground shadow-[shadow:var(--popover-shadow)]"
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onCancel();
+        } else if (event.key === "Enter" && event.target === inputRef.current) {
+          event.preventDefault();
+          if (canApply) onCommit(draft);
+          else onCancel();
+        }
+      }}
     >
-      <LinkIcon className="ml-1 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <Link2 className="ml-1 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <input
         ref={inputRef}
-        aria-label="Link URL"
-        placeholder="Paste or type a link"
+        aria-label={chinese ? "链接地址" : "Link URL"}
+        placeholder={chinese ? "粘贴或输入链接" : "Paste or type a link"}
         value={draft}
         spellCheck={false}
         className="h-7 w-56 bg-transparent px-1 text-sm outline-none placeholder:text-muted-foreground/70"
         onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.key === "Enter") {
-            event.preventDefault();
-            onCommit(draft);
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            onCancel();
-          }
-        }}
       />
       <button
         type="button"
-        aria-label="Apply link"
-        className="flex h-7 items-center rounded-md px-2 text-xs font-medium transition-colors duration-[20ms] ease-in hover:bg-accent hover:text-accent-foreground"
+        aria-label={chinese ? "应用链接" : "Apply link"}
+        disabled={!canApply}
+        className="editor-control flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
         onClick={() => onCommit(draft)}
       >
-        Link
+        <Check className="h-4 w-4" aria-hidden="true" />
       </button>
     </div>
   );

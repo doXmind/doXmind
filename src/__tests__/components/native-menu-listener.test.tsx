@@ -12,6 +12,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: pushMock }) }));
 vi.mock("@/lib/editor-navigation", () => ({ navigateToEditorFile: navigateMock }));
 
 import { NativeMenuListener } from "@/components/native-menu-listener";
+import { useEditorStore } from "@/stores/editor-store";
 import { useEditorRefStore } from "@/stores/editor-ref-store";
 import { useFileStore, type FileItem } from "@/stores/file-store";
 import { useLayoutStore } from "@/stores/layout-store";
@@ -60,7 +61,21 @@ describe("NativeMenuListener", () => {
   });
 
   afterEach(() => {
+    useEditorStore.setState(useEditorStore.getInitialState());
     vi.unstubAllGlobals();
+  });
+
+  it.each(["menu://settings", "tray://settings"])("blocks %s on cancelled save", async (name) => {
+    const requestSave = vi.fn().mockResolvedValue(false);
+    useEditorStore.setState({ isDirty: true });
+    useEditorRefStore.setState({ requestSave });
+    render(<NativeMenuListener />);
+    await waitFor(() => expect(listeners.has(name)).toBe(true));
+    await act(async () => {
+      await listeners.get(name)?.();
+    });
+    expect(requestSave).toHaveBeenCalledOnce();
+    expect(pushMock).not.toHaveBeenCalled();
   });
 
   it("routes native Save through the mounted editor", async () => {

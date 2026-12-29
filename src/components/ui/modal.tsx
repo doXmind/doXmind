@@ -2,8 +2,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import { X } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
 
@@ -14,6 +13,8 @@ interface ModalProps {
   onClose: () => void;
   children: React.ReactNode;
   className?: string;
+  animateOnMount?: boolean;
+  editorOverlay?: boolean;
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -29,40 +30,35 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(focusableSelectors));
 }
 
-export function Modal({ open, onClose, children, className }: ModalProps) {
-  const [mounted, setMounted] = React.useState(false);
+export function Modal({
+  open,
+  onClose,
+  children,
+  className,
+  animateOnMount = true,
+  editorOverlay,
+}: ModalProps) {
   const modalRef = React.useRef<HTMLDivElement>(null);
   const previousActiveElement = React.useRef<HTMLElement | null>(null);
   const modalIdRef = React.useRef(`modal-title-${Math.random().toString(36).slice(2, 8)}`);
 
-  React.useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  React.useEffect(() => {
-    if (open) {
-      previousActiveElement.current = document.activeElement as HTMLElement;
-
-      requestAnimationFrame(() => {
-        if (modalRef.current) {
-          const focusableElements = getFocusableElements(modalRef.current);
-          if (focusableElements.length > 0) {
-            focusableElements[0].focus();
-          } else {
-            modalRef.current.focus();
-          }
-        }
-      });
-    } else {
-      if (previousActiveElement.current) {
-        previousActiveElement.current.focus();
-      }
+  React.useLayoutEffect(() => {
+    if (!open) {
+      previousActiveElement.current?.focus({ preventScroll: true });
+      previousActiveElement.current = null;
+      return;
     }
+    // The first animation frame can precede the portal. Focus on mount, respecting a child
+    // that already took focus (for example, a filter next to the header close button).
+    const dialog = modalRef.current;
+    if (!dialog || dialog.contains(document.activeElement)) return;
+    previousActiveElement.current = document.activeElement as HTMLElement;
+    (getFocusableElements(dialog)[0] ?? dialog).focus({ preventScroll: true });
   }, [open]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!open || !modalRef.current) return;
+      if (!open || !modalRef.current || e.isComposing || e.keyCode === 229) return;
 
       if (e.key === "Escape") {
         e.preventDefault();
@@ -105,44 +101,32 @@ export function Modal({ open, onClose, children, className }: ModalProps) {
     };
   }, [open, onClose]);
 
-  if (!mounted) return null;
+  if (!open || typeof document === "undefined") return null;
 
   return createPortal(
-    <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <motion.div
-            className="absolute inset-0 bg-background/80 backdrop-blur-sm"
-            onClick={onClose}
-            aria-hidden="true"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-          />
-          <motion.div
-            ref={modalRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={modalIdRef.current}
-            tabIndex={-1}
-            className={cn(
-              "relative z-50 w-full max-w-md rounded-lg border border-border bg-popover p-6 shadow-lg",
-              "focus:outline-none",
-              className
-            )}
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            transition={{ duration: 0.15 }}
-          >
-            <ModalTitleIdContext.Provider value={modalIdRef.current}>
-              {children}
-            </ModalTitleIdContext.Provider>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>,
+    <div
+      data-native-editor-overlay={editorOverlay}
+      className="fixed inset-0 z-50 flex items-center justify-center"
+    >
+      <div className="workspace-scrim absolute inset-0" onClick={onClose} aria-hidden="true" />
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={modalIdRef.current}
+        tabIndex={-1}
+        className={cn(
+          "relative z-50 w-full max-w-md rounded-[14px] bg-popover p-6 text-popover-foreground shadow-[shadow:var(--popover-shadow)]",
+          "focus:outline-none",
+          animateOnMount && "pointer-surface",
+          className
+        )}
+      >
+        <ModalTitleIdContext.Provider value={modalIdRef.current}>
+          {children}
+        </ModalTitleIdContext.Provider>
+      </div>
+    </div>,
     document.body
   );
 }

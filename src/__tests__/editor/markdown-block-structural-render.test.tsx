@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  *
  * The same probe the typing test in `markdown-block-runtime.test.tsx` uses: a row keeps its
  * projection in a `useMemo` keyed on `block`, and `getSnapshot()` hands out a fresh Block object on
- * every call, so a row that re-renders always lands here and a row the memo skips never does.
+ * every revision, so a row that re-renders always lands here and a row the memo skips never does.
  */
 const { projectedBlockSources } = vi.hoisted(() => ({ projectedBlockSources: [] as string[] }));
 

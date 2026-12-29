@@ -16,6 +16,7 @@
 const {
   app,
   BrowserWindow,
+  clipboard,
   ipcMain,
   dialog,
   shell,
@@ -26,6 +27,16 @@ const {
 } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
+
+// Chromium's advertising Topics store schedules BEST_EFFORT work that can
+// block shutdown on macOS. This local workspace never needs the store. Opt
+// out before the first session starts and leave other background tasks alone.
+if (process.platform === "darwin") {
+  const disabled = app.commandLine.getSwitchValue("disable-features").split(",").filter(Boolean);
+  if (!disabled.includes("BrowsingTopics")) {
+    app.commandLine.appendSwitch("disable-features", [...disabled, "BrowsingTopics"].join(","));
+  }
+}
 
 const { startStaticServer } = require("./static-server");
 const { createNativeWorkspaceDispatcher, isNativeWorkspaceCommand } = require("./native-workspace");
@@ -41,6 +52,7 @@ const { createWindowLifecycle } = require("./window-lifecycle");
 const { createWorkspaceWatchers } = require("./workspace-watchers");
 const { exportPagePdf } = require("./local-pdf-export");
 const updater = require("./updater");
+const { openPreferences } = require("./preferences");
 
 const REPO_ROOT = path.join(__dirname, "..");
 const OUT_DIR = path.join(REPO_ROOT, "out");
@@ -49,8 +61,8 @@ const APP_ICON = path.join(ICON_DIR, "icon.png");
 const TRAY_ICON = path.join(ICON_DIR, "tray-icon-template.png");
 
 let rendererServer = null; // { url, port, close }
+let preferences;
 let pendingOpenPaths = [];
-let currentRecents = [];
 let tray = null;
 
 // Per-window open-target registry, keyed by webContents.id.
@@ -349,6 +361,12 @@ function deliver(eventName, payload, targetIds) {
 }
 
 function emitToAll(eventName, payload) {
+  if (eventName === "menu://clear-recents") {
+    // The native menu remains available even when the last window has closed.
+    preferences.set("doxmind-files", { version: 0, state: { recents: [] } });
+    preferences.set("doxmind-recent-pages", { version: 0, state: { pages: [] } });
+    void refreshMenus();
+  }
   deliver(eventName, payload, null);
 }
 
@@ -385,7 +403,7 @@ function focusThenEmitAll(eventName) {
 
 function menuDeps() {
   return {
-    recents: currentRecents,
+    recents: preferences.snapshot()["doxmind-files"]?.state.recents ?? [],
     emitToAll,
     emitToFocused,
     focusThenEmitAll,
@@ -415,6 +433,16 @@ async function dispatch(event, cmd, args) {
   const sender = event.sender;
   const win = BrowserWindow.fromWebContents(sender);
   switch (cmd) {
+    case "clipboard_write_text":
+      if (!event.senderFrame || event.senderFrame !== sender.mainFrame) {
+        throw new Error("clipboard writes require the main frame");
+      }
+      if (typeof args?.text !== "string") throw new TypeError("clipboard text must be a string");
+      clipboard.writeText(args.text);
+      return null;
+    case "preferences_update":
+      preferences.set(args.name, args.value, sender);
+      return null;
     case "update_get_state":
       return updater.getUpdateState();
     case "update_check":
@@ -452,7 +480,7 @@ async function dispatch(event, cmd, args) {
       createWindow(null);
       return null;
     case "dock_set_recents":
-      currentRecents = Array.isArray(args.recents) ? args.recents : [];
+      // Read the merged profile, not one window’s stale copy of the history.
       await refreshMenus();
       return null;
     case "take_pending_open_paths": {
@@ -470,6 +498,9 @@ async function dispatch(event, cmd, args) {
         targetFileId: args.targetFileId,
         showSaveDialog: (ownerWindow, options) => dialog.showSaveDialog(ownerWindow, options),
       });
+    case "shell_close_ready":
+      if (win && event.senderFrame === sender.mainFrame) windowLifecycle.closeListenerReady(win);
+      return null;
     case "shell_close_window":
       if (win) {
         windowLifecycle.closeWindowNow(win);
@@ -512,6 +543,13 @@ async function boot() {
   }
   rendererServer = await startStaticServer(OUT_DIR);
 
+  preferences = openPreferences(app.getPath("userData"));
+  ipcMain.on("preferences:bootstrap", (event) => {
+    // Preload needs a synchronous snapshot before the first workspace scan. No disk I/O here.
+    event.returnValue = isTrustedRendererUrl(rendererServer?.url, event.senderFrame?.url)
+      ? preferences.snapshot(event.sender)
+      : {};
+  });
   ipcMain.handle("shell:invoke", dispatch);
   windowLifecycle = createWindowLifecycle({
     deliver,
@@ -519,8 +557,7 @@ async function boot() {
     quit: () => app.quit(),
   });
 
-  // Native menu bar + Dock menu + Tray. Recents are empty until the frontend
-  // pushes them via dock_set_recents (which calls refreshMenus).
+  // Native menus can use the saved recent items before the first renderer opens.
   if (process.platform === "darwin") {
     try {
       tray = menus.createTray(TRAY_ICON, menuDeps());
@@ -607,6 +644,7 @@ app.on("before-quit", (event) => {
 });
 
 app.on("will-quit", () => {
+  preferences?.flush();
   if (rendererServer) {
     rendererServer.close();
     rendererServer = null;

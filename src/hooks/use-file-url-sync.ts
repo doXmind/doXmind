@@ -8,6 +8,8 @@ import {
   setEditorLocation,
 } from "@/lib/editor-navigation";
 import { useFileStore } from "@/stores/file-store";
+import { useRecentPages } from "@/stores/recent-pages";
+import { usePageSessionStore } from "@/stores/page-session-store";
 
 /**
  * Bidirectional sync between URL (/editor/[fileId]) and Zustand currentFileId.
@@ -79,7 +81,7 @@ export function useFileUrlSync(fileIdFromUrl: string | null) {
 
   // === URL → Store: browser back/forward and manual History API changes ===
   useEffect(() => {
-    const syncLocationToStore = () => {
+    const syncLocationToStore = (event: Event) => {
       if (!hasInitialized.current) return;
       const nextFileId = getEditorFileIdFromPathname();
       // Only react when URL actually changed (not from our own History API calls)
@@ -93,6 +95,17 @@ export function useFileUrlSync(fileIdFromUrl: string | null) {
           void requestCurrentFile(nextFileId).then((switched) => {
             if (switched) {
               lastSyncedId.current = nextFileId;
+              if (event.type === "popstate") {
+                const { rootPath, files, openTarget } = useFileStore.getState();
+                const path = files.find((file) => file.id === nextFileId)?.storageHandle?.relPath;
+                const recent = useRecentPages
+                  .getState()
+                  .pages.find((item) => item.root === rootPath && item.path === path);
+                if (openTarget === "folder" && recent)
+                  usePageSessionStore
+                    .getState()
+                    .requestReveal(nextFileId, recent.line, recent.column);
+              }
               return;
             }
             lastSyncedId.current = previousId;

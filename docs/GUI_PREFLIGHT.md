@@ -69,6 +69,45 @@ legacy artifact family stayed byte-identical. It fails on any `pageerror` or
 renderer `console.error` and writes screenshots plus `report.json` under
 `test-results/electron-gui-acceptance/`.
 
+### Keyboard navigation and typing
+
+Run these commands after the static frontend build. To compare packaged builds,
+set `DOXMIND_TEST_APP` to each executable in turn. All checks create their own
+profile and synthetic Markdown files.
+
+```bash
+npm run test:electron-navigation
+npm run test:electron-writing
+npm run --silent bench:electron-edit -- 300
+npm run --silent bench:electron-edit -- 1000
+```
+
+The navigation check alternates between two Pages 20 times, checks each caret,
+then filters references and lands at a link after an emoji in a CRLF document.
+It also checks rich-text caret restoration, replacing a Block selection, undo
+and redo, following a pasted Wiki link, and dragging to the end of a Page.
+The desktop copy command runs through IPC with the final clipboard write
+intercepted in memory. The paste event uses that captured text. Neither step
+needs the system clipboard. The check compares every file against its expected
+bytes and records keydown-to-focus timings and screenshots in
+`test-results/navigation/`.
+
+The writing check splits and rejoins paragraphs, verifies undo and redo at
+emoji and formatting boundaries, and commits Chinese input through Chromium's
+composition events. It filters incoming links from selected text, checks the
+surrounding section and the exact Markdown captured in memory, then restores
+the selection. It also restarts the application twice. Welcome must resume at
+the last body column in one action, and open the folder safely if that Page
+has since moved. Screenshots go to `test-results/writing/`.
+
+The typing benchmark inserts one Chinese character at a time. The JSON includes
+all samples and excludes the first five from the summary. `raf` ends at the
+next animation frame callback. `frame` ends at the task queued by that callback.
+These measure renderer responsiveness, not physical display latency. The script
+also checks the final source, the last paragraph in a narrow window and full
+scroll height in print media. Alternate old/new and new/old runs on one machine
+without other test jobs. Keep each run's raw samples.
+
 ## Expansion Matrix
 
 Add scenarios to preflight when they cross multiple UI boundaries or represent a release-blocking happy path.
@@ -121,7 +160,23 @@ npm run electron:test-native
 npm run dist:electron
 npm run electron:smoke
 npm run test:electron-gui
+npm run test:electron-continuity
+npm run test:electron-navigation
+npm run test:electron-writing
 ```
+
+The continuity suite uses two temporary folders and an isolated profile.
+Run it after `node scripts/build-frontend.mjs` for the local Electron runtime,
+or set `DOXMIND_TEST_APP` to the absolute path of the packaged executable.
+It redirects the native folder and draft pickers, then checks the disk contents
+after cancel, save, discard, relaunch, link repair and conflict recovery.
+It also drives Chromium composition events in a long Chinese Page, quits with a pending
+edit, verifies the saved file byte for byte, then reopens it and checks the caret
+after an emoji in a multiline paragraph. Exercise the operating system's candidate
+picker separately on release hardware.
+The packaged GUI suite requests a close during native window creation and checks
+that the request reaches the editor once its save listener is ready.
+Screenshots go to `test-results/continuity/`.
 
 ## Native OS Boundary
 

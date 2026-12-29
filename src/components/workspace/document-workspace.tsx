@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle } from "lucide-react";
+import { TriangleAlert } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { AttachmentWorkspace } from "@/components/workspace/attachment-workspace";
 import { PageEditorHost } from "@/editor/page-editor-host";
@@ -48,7 +48,7 @@ function UnsupportedAttachment({ file }: { file: FileItem }) {
     >
       <div className="w-full max-w-xl rounded-2xl border border-border/70 bg-card/70 p-7">
         <div className="flex items-start gap-3">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
+          <TriangleAlert className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
           <div className="min-w-0">
             <h1 className="text-base font-semibold text-foreground">{t("unsupportedTitle")}</h1>
             <p className="mt-1 text-sm leading-6 text-muted-foreground">

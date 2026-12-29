@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/preference-storage";
 
 import { WORKSPACE_COMMANDS, type WorkspaceCommand } from "@/lib/commands";
 
@@ -30,7 +31,7 @@ export const useHotkeysStore = create<HotkeysState>()(
         }),
       resetAll: () => set({ overrides: {} }),
     }),
-    { name: "doxmind-hotkeys" }
+    { name: "doxmind-hotkeys", storage: createJSONStorage(() => preferenceStorage) }
   )
 );
 

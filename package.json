@@ -1,6 +1,6 @@
 {
   "name": "doxmind",
-  "version": "1.11.1",
+  "version": "1.12.0",
   "description": "A fully local, Markdown-native knowledge workspace.",
   "author": "doXmind",
   "license": "Apache-2.0",
@@ -40,6 +40,10 @@
     "electron:test-native": "node --test scripts/tests/*.test.mjs",
     "electron:smoke": "node scripts/electron-smoke.mjs",
     "test:electron-gui": "node scripts/electron-gui-acceptance.mjs",
+    "test:electron-continuity": "node scripts/electron-continuity-acceptance.mjs",
+    "test:electron-navigation": "node scripts/electron-navigation-acceptance.mjs",
+    "test:electron-writing": "node scripts/electron-writing-acceptance.mjs",
+    "bench:electron-edit": "node scripts/electron-edit-bench.mjs",
     "dist:electron": "node scripts/build-frontend.mjs && electron-builder --publish never"
   },
   "dependencies": {
@@ -49,7 +53,6 @@
     "framer-motion": "^12.26.2",
     "highlight.js": "^11.11.1",
     "katex": "^0.16.27",
-    "lucide-react": "^0.468.0",
     "marked": "^15.0.4",
     "mermaid": "^11.16.0",
     "next": "^15.5.21",

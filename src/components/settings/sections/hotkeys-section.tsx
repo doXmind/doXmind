@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
-import { RotateCcw, X } from "lucide-react";
+import { RotateCcw, X } from "@/components/icons";
 
 import { WORKSPACE_COMMANDS, bindingForEvent, formatBinding } from "@/lib/commands";
 import { bindingFor, conflictingCommandIds, useHotkeysStore } from "@/stores/hotkeys-store";

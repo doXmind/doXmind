@@ -33,6 +33,29 @@ describe("SemanticInlineEditor", () => {
     expect(screen.getByRole("img", { name: "Map" })).toHaveAttribute("contenteditable", "false");
   });
 
+  it.each(["insertText", "insertCompositionText"])(
+    "keeps %s outside a mark if Chromium moves the new text into the preceding strong",
+    (inputType) => {
+      const onSourceChange = vi.fn();
+      render(<SemanticInlineEditor source="**春风**正好" onSourceChange={onSourceChange} />);
+      const editor = screen.getByRole("textbox");
+      const plain = screen.getByText("正好").firstChild!;
+      const bold = screen.getByText("春风").firstChild!;
+      setDomSelection(plain, 0);
+      const composing = inputType === "insertCompositionText";
+      if (composing) fireEvent.compositionStart(editor);
+      fireEvent(editor, new InputEvent("beforeinput", { bubbles: true, inputType, data: "呀" }));
+      bold.nodeValue = "春风呀";
+      setDomSelection(bold, 3);
+      fireEvent.input(editor, { inputType, data: "呀" });
+      if (composing) fireEvent.compositionEnd(editor, { data: "呀" });
+      expect(onSourceChange).toHaveBeenCalledExactlyOnceWith("**春风**呀正好", {
+        anchor: 7,
+        head: 7,
+      });
+    }
+  );
+
   it("edits inside bold text while preserving its canonical delimiters", () => {
     const onSourceChange = vi.fn();
     render(<SemanticInlineEditor source="Keep **bold** text" onSourceChange={onSourceChange} />);
@@ -301,9 +324,9 @@ describe("SemanticInlineEditor", () => {
       <SemanticInlineEditor
         source="/head"
         onSourceChange={vi.fn()}
-        slashListboxId="block-1-slash"
-        slashMenuOpen
-        slashActiveOptionId="block-1-slash-heading-2"
+        listboxId="block-1-slash"
+        menuOpen
+        activeOptionId="block-1-slash-heading-2"
       />
     );
     const editor = screen.getByRole("textbox", { name: "Markdown block" });
@@ -318,8 +341,8 @@ describe("SemanticInlineEditor", () => {
       <SemanticInlineEditor
         source="text"
         onSourceChange={vi.fn()}
-        slashListboxId="block-1-slash"
-        slashActiveOptionId="block-1-slash-heading-2"
+        listboxId="block-1-slash"
+        activeOptionId="block-1-slash-heading-2"
       />
     );
     const editor = screen.getByRole("textbox", { name: "Markdown block" });

@@ -22,6 +22,8 @@ export interface PageLinkReplacement {
   kind: PageLinkKind;
   /** Target Page id, or `null` for an Attachment/asset destination that is not a Page. */
   targetId: string | null;
+  /** One-based line in the original Markdown body, excluding frontmatter. */
+  line: number;
   range: { from: number; to: number };
   before: string;
   after: string;
@@ -43,6 +45,8 @@ export interface SkippedPageLink {
   sourcePath: string;
   kind: PageLinkKind;
   targetText: string;
+  /** One-based line in the original Markdown body, excluding frontmatter. */
+  line: number;
   range: { from: number; to: number };
   reason: "ambiguous" | "cannot-preserve-target" | "unsafe";
 }
@@ -286,6 +290,7 @@ function planLinkChanges(
         replacements.push({
           kind: "asset",
           targetId: null,
+          line: occurrence.line,
           range: occurrence.targetRange,
           before: occurrence.before,
           after: assetReplacement,
@@ -342,6 +347,7 @@ function planLinkChanges(
       replacements.push({
         kind: occurrence.kind,
         targetId: target.id,
+        line: occurrence.line,
         range: occurrence.targetRange,
         before: occurrence.before,
         after: replacement,
@@ -392,13 +398,31 @@ function indexPage(entry: WorkspaceEntry, content: DocumentContent): IndexedPage
   };
 }
 
-function linkOccurrences(markdown: string): LinkOccurrence[] {
+type LocatedLink = LinkOccurrence & { line: number };
+
+function* linkOccurrences(markdown: string): Generator<LocatedLink> {
   const searchable = maskIgnoredMarkdown(markdown);
   const occurrences = [
     ...wikiLinkOccurrences(markdown, searchable),
     ...markdownLinkOccurrences(markdown, searchable),
   ];
-  return occurrences.sort((left, right) => left.targetRange.from - right.targetRange.from);
+  occurrences.sort((left, right) => left.targetRange.from - right.targetRange.from);
+
+  // Count once, in source order. The masked copy hides newlines inside ignored blocks.
+  let offset = 0;
+  let line = 1;
+  for (const occurrence of occurrences) {
+    while (offset < occurrence.targetRange.from) {
+      if (
+        markdown[offset] === "\n" ||
+        (markdown[offset] === "\r" && markdown[offset + 1] !== "\n")
+      ) {
+        line++;
+      }
+      offset++;
+    }
+    yield { ...occurrence, line };
+  }
 }
 
 function wikiLinkOccurrences(markdown: string, searchable: string): LinkOccurrence[] {
@@ -628,7 +652,8 @@ function replacementTarget(
   ) {
     relative = `./${relative}`;
   }
-  if (occurrence.kind === "wiki" && /[\]|#^]/.test(relative)) return null;
+  // Wiki targets are literal Page paths. Only Markdown destinations decode URL escapes.
+  if (occurrence.kind === "wiki") return /[\]|#^\r\n]/.test(relative) ? null : relative;
 
   const mustEncode =
     /%[0-9A-Fa-f]{2}/.test(occurrence.before) || (!occurrence.angleWrapped && /\s/.test(relative));
@@ -646,7 +671,7 @@ function replacementTargetText(kind: PageLinkKind, replacement: string): string 
 
 function skippedLink(
   source: IndexedPage,
-  occurrence: LinkOccurrence,
+  occurrence: LocatedLink,
   reason: SkippedPageLink["reason"]
 ): SkippedPageLink {
   return {
@@ -654,30 +679,27 @@ function skippedLink(
     sourcePath: source.path,
     kind: occurrence.kind,
     targetText: occurrence.targetText,
+    line: occurrence.line,
     range: occurrence.targetRange,
     reason,
   };
 }
 
 function applyReplacements(markdown: string, replacements: PageLinkReplacement[]): string {
-  let result = markdown;
-  let previousFrom = markdown.length;
-  for (const replacement of [...replacements].sort(
-    (left, right) => right.range.from - left.range.from
-  )) {
-    if (replacement.range.to > previousFrom) {
+  const parts: string[] = [];
+  let previousTo = 0;
+  for (const { range, before, after } of replacements) {
+    if (range.from < previousTo || range.to > markdown.length) {
       throw new Error("Page link relocation produced overlapping source ranges");
     }
-    if (markdown.slice(replacement.range.from, replacement.range.to) !== replacement.before) {
+    if (markdown.slice(range.from, range.to) !== before) {
       throw new Error("Page link relocation source range no longer matches its expected bytes");
     }
-    result =
-      result.slice(0, replacement.range.from) +
-      replacement.after +
-      result.slice(replacement.range.to);
-    previousFrom = replacement.range.from;
+    parts.push(markdown.slice(previousTo, range.from), after);
+    previousTo = range.to;
   }
-  return result;
+  parts.push(markdown.slice(previousTo));
+  return parts.join("");
 }
 
 function maskIgnoredMarkdown(source: string): string {

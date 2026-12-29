@@ -66,15 +66,21 @@ export function parseWikiEmbedBlock(source: string): WikiEmbedReference | null {
   };
 }
 
-/**
- * Project a target Page body without converting or rewriting its Markdown source.
- * Block fragments intentionally fail closed until stable source-anchor semantics exist.
- */
+/** Navigation and embeds must agree on the same unique source location. */
+export function wikiFragmentLine(markdown: string, fragment: WikiEmbedFragment): number | null {
+  const target = resolveFragment(markdown, fragment);
+  return target ? markdown.slice(0, target.from).split(/\r\n|\r|\n/).length : null;
+}
+
 export function projectWikiEmbedBody(
   markdownBody: string,
   fragment: WikiEmbedFragment | null
 ): string | null {
   if (fragment === null) return markdownBody;
+  return resolveFragment(markdownBody, fragment)?.markdown ?? null;
+}
+
+function resolveFragment(markdownBody: string, fragment: WikiEmbedFragment) {
   if (fragment.kind === "block") return projectWikiEmbedBlock(markdownBody, fragment.value);
 
   const normalizedSource = normalizeSourceLineEndings(markdownBody);
@@ -93,7 +99,7 @@ export function projectWikiEmbedBody(
   const from = normalizedSource.originalOffsets[match.from];
   const to =
     normalizedSource.originalOffsets[nextBoundary?.from ?? normalizedSource.markdown.length];
-  return markdownBody.slice(from, to);
+  return { from, markdown: markdownBody.slice(from, to) };
 }
 
 /**
@@ -143,9 +149,9 @@ const PORTABLE_BLOCK_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const BLOCK_ID_SOURCE = /^([\s\S]*?)[ \t]+\^([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*$/;
 
 /** Resolve one unique Obsidian-compatible block anchor without rewriting its Page. */
-function projectWikiEmbedBlock(markdownBody: string, requestedId: string): string | null {
+function projectWikiEmbedBlock(markdownBody: string, requestedId: string) {
   if (!PORTABLE_BLOCK_ID.test(requestedId)) return null;
-  const matches: string[] = [];
+  const matches: { from: number; markdown: string }[] = [];
   for (const block of MarkdownBlockDocument.fromMarkdown(markdownBody).getSnapshot().blocks) {
     if (block.kind === "fenced_code" || block.kind === "mermaid" || block.kind === "block_math") {
       continue;
@@ -154,7 +160,7 @@ function projectWikiEmbedBlock(markdownBody: string, requestedId: string): strin
     const source = trailing ? block.raw.slice(0, -trailing.length) : block.raw;
     const anchor = BLOCK_ID_SOURCE.exec(source);
     if (!anchor || anchor[2] !== requestedId) continue;
-    matches.push(`${anchor[1]}${trailing}`);
+    matches.push({ from: block.from, markdown: `${anchor[1]}${trailing}` });
   }
   return matches.length === 1 ? matches[0] : null;
 }

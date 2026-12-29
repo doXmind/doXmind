@@ -1,11 +1,10 @@
 "use client";
 
 import * as React from "react";
-import { ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Search, X } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { useDebouncedCallback } from "@/hooks/use-debounced-callback";
-import { createStorageAdapter, searchMarkdown, type MarkdownSearchResult } from "@/lib/storage";
+import { createStorageAdapter, searchMarkdown, type MarkdownSearchResults } from "@/lib/storage";
 import { hasStructuredCriteria, parseSearchQuery } from "@/lib/search-query";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
 import { useFileStore } from "@/stores/file-store";
@@ -23,13 +22,17 @@ export function SearchSidebar() {
   const rootPath = useFileStore((s) => s.rootPath);
   const requestReveal = usePageSessionStore((s) => s.requestReveal);
 
-  const [query, setQuery] = React.useState("");
+  const [input, setInput] = React.useState({ query: "", submitted: false });
+  const { query, submitted } = input;
   const searchRequest = useLayoutStore((s) => s.sidebarSearchRequest);
-  const [results, setResults] = React.useState<MarkdownSearchResult[]>([]);
+  const [response, setResponse] = React.useState<MarkdownSearchResults | null>(null);
+  const [failed, setFailed] = React.useState(false);
   const [isSearching, setIsSearching] = React.useState(false);
-  const [syntaxError, setSyntaxError] = React.useState<string | null>(null);
+  const trimmed = query.trim();
+  const parsed = React.useMemo(() => parseSearchQuery(trimmed), [trimmed]);
+  const syntaxError = parsed.error;
+  const short = trimmed.length < MIN_QUERY_CHARS && !hasStructuredCriteria(parsed.criteria);
   const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(new Set());
-  const abortRef = React.useRef<AbortController | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
@@ -39,69 +42,63 @@ export function SearchSidebar() {
   // Something outside the sidebar asks for a search. Keyed on the token, so the same query
   // requested twice re-runs instead of looking inert.
   React.useEffect(() => {
-    if (searchRequest) setQuery(searchRequest.query);
+    if (searchRequest) setInput({ query: searchRequest.query, submitted: true });
   }, [searchRequest]);
 
-  const performSearch = useDebouncedCallback(async (searchQuery: string) => {
-    const trimmed = searchQuery.trim();
-    const parsed = parseSearchQuery(trimmed);
-    setSyntaxError(parsed.error);
-    // A structured query is short but complete: `file:x` must not wait for a third character,
-    // while a bare letter still has to clear the minimum.
-    const longEnough = trimmed.length >= MIN_QUERY_CHARS || hasStructuredCriteria(parsed.criteria);
-    if (!longEnough || !rootPath) {
-      abortRef.current?.abort();
-      setResults([]);
+  React.useEffect(() => {
+    setResponse(null);
+    setFailed(false);
+    if (!trimmed || syntaxError || !rootPath || (short && !input.submitted)) {
       setIsSearching(false);
       return;
     }
-
-    abortRef.current?.abort();
     const controller = new AbortController();
-    abortRef.current = controller;
+    const { signal } = controller;
     setIsSearching(true);
-    try {
-      const adapter = createStorageAdapter({ disk: { root: rootPath } });
-      const found = await searchMarkdown(adapter, parsed.text, {
-        limit: FILE_LIMIT,
-        signal: controller.signal,
-        criteria: {
-          groups: parsed.criteria.groups.map((group) =>
-            group.map((term) => ({
-              field: term.field,
-              value: term.value,
-              negated: term.negated,
-              // A compiled RegExp cannot cross the bridge; the far side recompiles it.
-              ...(term.regex
-                ? { regexSource: term.regex.source, regexFlags: term.regex.flags }
-                : {}),
-            }))
-          ),
-        },
-      }).catch(() => null);
-      // A slower earlier request must not overwrite a faster later one.
-      if (!controller.signal.aborted) setResults(found?.results ?? []);
-    } finally {
-      if (!controller.signal.aborted) setIsSearching(false);
-    }
-  }, 250);
+    const timer = setTimeout(
+      async () => {
+        try {
+          const adapter = createStorageAdapter({ disk: { root: rootPath } });
+          const found = await searchMarkdown(adapter, parsed.text, {
+            limit: FILE_LIMIT,
+            signal,
+            criteria: {
+              groups: parsed.criteria.groups.map((group) =>
+                group.map((term) => ({
+                  field: term.field,
+                  value: term.value,
+                  negated: term.negated,
+                  // A compiled RegExp cannot cross the bridge; the far side recompiles it.
+                  ...(term.regex
+                    ? { regexSource: term.regex.source, regexFlags: term.regex.flags }
+                    : {}),
+                }))
+              ),
+            },
+          });
+          if (!signal.aborted) setResponse(found);
+        } catch {
+          if (!signal.aborted) setFailed(true);
+        } finally {
+          if (!signal.aborted) setIsSearching(false);
+        }
+      },
+      input.submitted ? 0 : 250
+    );
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [input, parsed, rootPath, short, syntaxError, trimmed]);
 
-  React.useEffect(() => {
-    performSearch(query);
-  }, [query, performSearch]);
-
-  React.useEffect(() => () => abortRef.current?.abort(), []);
-
+  const { results = [], skippedPaths = [], truncated = false } = response ?? {};
   const totalHits = results.reduce(
     (sum, result) => sum + (result.matchCount ?? result.matches?.length ?? 1),
     0
   );
-  const trimmed = query.trim();
-  // Highlight only the words the user actually searched for; `path:project` marks nothing.
-  const highlightText = parseSearchQuery(trimmed).text;
-  const showEmpty = trimmed.length >= MIN_QUERY_CHARS && !isSearching && results.length === 0;
+  const showEmpty = response && !results.length && !skippedPaths.length;
 
-  const openHit = (result: MarkdownSearchResult, line: number) => {
+  const openHit = (result: MarkdownSearchResults["results"][number], line: number) => {
     const fileId = result.metadata.fileId;
     // The reveal is requested first: navigation may need to save a dirty Page, and the editor
     // consumes the request on whichever commit the new Page's document is live.
@@ -120,13 +117,23 @@ export function SearchSidebar() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-3 pb-2">
-        <div className="flex h-8 items-center gap-2 rounded-lg bg-[var(--sidebar-hover)] px-2">
-          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--sidebar-icon)]" />
+      <div className="px-2 pb-2 pt-1">
+        <div className="flex h-8 items-center gap-2 rounded-lg bg-background px-2 ring-1 ring-inset ring-border focus-within:ring-ring">
+          <Search className="h-4 w-4 shrink-0 text-[var(--sidebar-icon)]" />
           <input
             ref={inputRef}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => setInput({ query: event.target.value, submitted: false })}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                !event.nativeEvent.isComposing &&
+                event.keyCode !== 229
+              ) {
+                event.preventDefault();
+                setInput({ query, submitted: true });
+              }
+            }}
             placeholder={t("search")}
             aria-label={t("search")}
             className="text-ui-base min-w-0 flex-1 bg-transparent outline-none placeholder:text-[var(--sidebar-icon)]"
@@ -134,9 +141,12 @@ export function SearchSidebar() {
           {query && (
             <button
               type="button"
-              onClick={() => setQuery("")}
+              onClick={() => {
+                setInput({ query: "", submitted: false });
+                inputRef.current?.focus();
+              }}
               aria-label={tCommon("clear")}
-              className="shrink-0 text-[var(--sidebar-icon)] hover:text-[var(--sidebar-text)]"
+              className="-mr-1 grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--sidebar-icon)] hover:bg-[var(--sidebar-hover)] hover:text-[var(--sidebar-text)] focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -147,9 +157,31 @@ export function SearchSidebar() {
             {t("searchSyntaxError", { detail: syntaxError })}
           </p>
         )}
-        {!syntaxError && results.length > 0 && (
+        {failed && (
+          <p role="alert" className="text-ui-xs px-1 pt-2 text-destructive">
+            {t("searchFailed")}
+          </p>
+        )}
+        {trimmed && short && !submitted && !syntaxError && (
+          <p className="text-ui-xs px-1 pt-2 text-[var(--sidebar-icon)]">{t("searchSingle")}</p>
+        )}
+        {skippedPaths.length > 0 && (
+          <details className="text-ui-xs px-1 pt-2 text-destructive">
+            <summary className="cursor-pointer">
+              {t("searchSkipped", { count: skippedPaths.length })}
+            </summary>
+            <ul className="max-h-24 overflow-y-auto break-all">
+              {skippedPaths.map((path) => (
+                <li key={path}>{path}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+        {results.length > 0 && (
           <p className="text-ui-xs px-1 pt-2 text-[var(--sidebar-icon)]">
-            {t("searchSummary", { hits: totalHits, pages: results.length })}
+            {truncated
+              ? t("searchTruncated", { pages: results.length })
+              : t("searchSummary", { hits: totalHits, pages: results.length })}
           </p>
         )}
       </div>
@@ -179,16 +211,23 @@ export function SearchSidebar() {
                   type="button"
                   onClick={() => toggleGroup(fileId)}
                   aria-expanded={!isCollapsed}
-                  className="text-ui-base flex h-7 w-full items-center gap-1 rounded-md px-1.5 text-left font-medium hover:bg-[var(--sidebar-hover)]"
+                  className="text-ui-base flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left font-medium hover:bg-[var(--sidebar-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   {isCollapsed ? (
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--sidebar-icon)]" />
+                    <ChevronRight className="h-[18px] w-[18px] shrink-0 text-[var(--sidebar-icon)]" />
                   ) : (
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--sidebar-icon)]" />
+                    <ChevronDown className="h-[18px] w-[18px] shrink-0 text-[var(--sidebar-icon)]" />
                   )}
                   <span className="min-w-0 flex-1 truncate">{result.metadata.name}</span>
-                  <span className="text-ui-xs shrink-0 text-[var(--sidebar-icon)]">{count}</span>
+                  <span className="text-ui-xs shrink-0 tabular-nums text-[var(--sidebar-muted)]">
+                    {count}
+                  </span>
                 </button>
+                {!isCollapsed && count > hits.length && (
+                  <p className="text-ui-xs pl-9 text-[var(--sidebar-muted)]">
+                    {t("searchClipped", { shown: hits.length, count })}
+                  </p>
+                )}
                 {!isCollapsed &&
                   hits.map((hit) => (
                     <button
@@ -196,12 +235,12 @@ export function SearchSidebar() {
                       type="button"
                       onClick={() => openHit(result, hit.line)}
                       className={cn(
-                        "text-ui-xs flex w-full items-start gap-1.5 rounded-md py-1 pl-6 pr-1.5 text-left",
-                        "text-[var(--sidebar-icon)] hover:bg-[var(--sidebar-hover)]"
+                        "text-ui-sm flex min-h-7 w-full items-center rounded-lg py-1 pl-9 pr-2.5 text-left",
+                        "text-muted-foreground hover:bg-[var(--sidebar-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       )}
                     >
                       <span className="min-w-0 flex-1 truncate">
-                        <HighlightedPreview preview={hit.preview} query={highlightText} />
+                        <HighlightedPreview preview={hit.preview} query={parsed.text} />
                       </span>
                     </button>
                   ))}

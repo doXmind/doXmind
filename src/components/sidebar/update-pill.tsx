@@ -1,6 +1,6 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
+import { RefreshCw } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { useAppUpdate } from "@/hooks/use-app-update";
 

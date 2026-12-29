@@ -345,6 +345,39 @@ try {
     await waitForWindowCount(initialWindowCount);
   });
 
+  await check("honors a close requested before the new window has a save listener", async () => {
+    const initialWindowCount = electronApp.windows().length;
+    await electronApp.evaluate(({ app }) => {
+      globalThis.__DOXMIND_EARLY_CLOSE__ = new Promise((resolve) => {
+        app.once("browser-window-created", (_event, win) => {
+          const watchdog = setTimeout(() => {
+            resolve("timed out");
+            // This test window never opened a document.
+            if (!win.isDestroyed()) win.destroy();
+          }, 12_000);
+          let phase = "starting";
+          win.webContents.once("did-finish-load", () => {
+            phase = "loaded";
+          });
+          win.once("closed", () => {
+            clearTimeout(watchdog);
+            resolve(phase);
+          });
+          // Allow createWindow() to attach its close guard, before renderer hydration.
+          setImmediate(() => {
+            if (phase !== "starting") resolve("missed startup");
+            win.close();
+          });
+        });
+      });
+    });
+    await page.evaluate(() => window.__DOXMIND_DESKTOP__.invoke("open_new_window"));
+    const result = await electronApp.evaluate(() => globalThis.__DOXMIND_EARLY_CLOSE__);
+    assert.equal(result, "loaded");
+    await waitForWindowCount(initialWindowCount);
+    await page.bringToFront();
+  });
+
   await check("duplicates a Block from the keyboard and undoes it in one step", async () => {
     const initialBlockCount = await page.locator("[data-native-block-row]").count();
     let editor = await activateBlock("First block.");

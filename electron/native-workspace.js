@@ -91,7 +91,8 @@ function createNativeWorkspaceDispatcher(options = {}) {
           payload.query,
           payload.limit,
           payload.criteria,
-          payload.excludeDirs
+          payload.excludeDirs,
+          payload.includeDetails
         );
       case "doc_read":
         return readWorkspacePage(payload.root, payload.path);
@@ -137,17 +138,19 @@ function createNativeWorkspaceDispatcher(options = {}) {
   };
 }
 
-async function workspaceScan(rootValue, excludeDirs) {
+function compareDocuments(left, right) {
+  const byName = left.name.toLowerCase().localeCompare(right.name.toLowerCase());
+  return byName || left.path.localeCompare(right.path);
+}
+
+async function workspaceScan(rootValue, excludeDirs, search) {
   const root = await canonicalWorkspaceRoot(rootValue);
   const ignored = new Set([...IGNORED_SCAN_DIRS, ...sanitizeExcludeDirs(excludeDirs)]);
-  const out = { documents: [], folders: [], assets: [] };
+  const out = { documents: [], folders: [], assets: [], search };
   await walkWorkspace(root, root, out, ignored, false);
   const { documents, folders, assets } = out;
   resolveDuplicatePageIds(documents);
-  documents.sort((left, right) => {
-    const byName = left.name.toLowerCase().localeCompare(right.name.toLowerCase());
-    return byName || left.path.localeCompare(right.path);
-  });
+  documents.sort(compareDocuments);
   const byPath = (left, right) => left.path.localeCompare(right.path);
   folders.sort(byPath);
   assets.sort(byPath);
@@ -195,7 +198,7 @@ async function walkWorkspace(root, current, out, ignored, hidden) {
     }
     if (!entry.isFile() || isHiddenSidecarName(entry.name)) continue;
     if (DOCUMENT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
-      out.documents.push(await scanDocumentDto(root, absolute));
+      out.documents.push(await scanDocumentDto(root, absolute, out.search));
       continue;
     }
     if (!hidden && !isDotted) {
@@ -213,14 +216,17 @@ function sanitizeExcludeDirs(value) {
     .filter((name) => name && name !== "." && name !== ".." && !/[/\\]/.test(name));
 }
 
-async function scanDocumentDto(root, absolute) {
+async function scanDocumentDto(root, absolute, search) {
   try {
-    return await documentDtoForPath(root, absolute);
+    return await documentDtoForPath(root, absolute, search?.onPage);
   } catch (error) {
     // One undecodable Page must not hide every healthy Page in the workspace.
     // The scan falls back to path identity; `doc_read` still refuses the bytes.
-    if (error?.code !== "ERR_PAGE_NOT_UTF8") throw error;
+    // Only a read-only query may skip inaccessible Pages. Relocation needs a complete snapshot.
+    const inaccessible = ["EACCES", "EPERM", "ENOENT", "EIO", "EISDIR"].includes(error?.code);
+    if (error?.code !== "ERR_PAGE_NOT_UTF8" && !(search && inaccessible)) throw error;
     const relPath = relativePath(root, absolute);
+    search?.skippedPaths.push(relPath);
     const extension = path.extname(absolute).toLowerCase();
     return {
       id: stablePathId(relPath),
@@ -233,7 +239,7 @@ async function scanDocumentDto(root, absolute) {
   }
 }
 
-async function documentDtoForPath(root, absolute) {
+async function documentDtoForPath(root, absolute, onPage) {
   const relPath = relativePath(root, absolute);
   const extension = path.extname(absolute).toLowerCase();
   const documentType = documentTypeForExtension(extension);
@@ -241,9 +247,9 @@ async function documentDtoForPath(root, absolute) {
   let idSource = "path";
   let title = path.basename(absolute, extension);
   let meta = {};
+  let split;
   if (documentType === "markdown") {
-    const raw = await readUtf8(absolute);
-    const split = splitPageSource(raw);
+    split = splitPageSource(await readUtf8(absolute));
     meta = pageMetaProjection(split.meta);
     const sourceId = portablePageId(meta.id);
     if (sourceId) {
@@ -272,6 +278,7 @@ async function documentDtoForPath(root, absolute) {
   if (Array.isArray(meta.aliases) && meta.aliases.every((value) => typeof value === "string")) {
     dto.aliases = meta.aliases;
   }
+  if (split) onPage?.(dto, split.body);
   return dto;
 }
 
@@ -528,7 +535,8 @@ async function createWorkspacePage(rootValue, payload) {
   // user's consent for this exact destination — the native Save panel asks
   // "replace?" itself and only returns a path once the user said yes. Every
   // other create path keeps the default refusal.
-  const replaceExisting = payload.replaceExisting === true;
+  const draftCopy = payload.draftCopy === true;
+  const replaceExisting = !draftCopy && payload.replaceExisting === true;
   const existing = await lstatIfPresent(absolute);
   if (existing && !(replaceExisting && existing.isFile())) {
     throw new Error(`document already exists: ${relPath}`);
@@ -546,6 +554,8 @@ async function createWorkspacePage(rootValue, payload) {
     Buffer.from(`${prefix}${markdown}`, "utf8"),
     replaceExisting ? {} : { exclusive: true }
   );
+  // Saving an unsaved body to a user-selected file grants no need to scan its siblings.
+  if (draftCopy) return documentDtoForPath(root, absolute);
   const scan = await workspaceScan(root);
   const created = scan.documents.find(
     (document) => document.path === normalizeRelativePath(relPath)
@@ -1148,9 +1158,9 @@ async function workspaceMarkdownSearch(
   queryValue,
   limitValue,
   criteriaValue,
-  excludeDirs
+  excludeDirs,
+  includeDetails
 ) {
-  const root = await canonicalWorkspaceRoot(rootValue);
   const query = String(queryValue || "")
     .trim()
     .toLowerCase();
@@ -1158,17 +1168,14 @@ async function workspaceMarkdownSearch(
   // `path:notes` is a complete query with no text in it, so the requirement is a query *or* a
   // constraint — not a query string.
   if (!query && !criteria.length) throw new Error("search query is required");
-  const limit = Math.min(Math.max(Number(limitValue || 50), 1), 200);
-  const scan = await workspaceScan(root, excludeDirs);
-  const results = [];
-  for (const document of scan.documents) {
-    if (document.documentType !== "markdown") continue;
-    const raw = await readUtf8(path.join(root, ...document.path.split("/")));
-    // The body, not the raw file. Line numbers counted over the frontmatter belong to no line the
-    // editor can show — `readPage` returns the body — so a hit reported at line 7 landed several
-    // Blocks off. It also stopped `id:` and `tags:` surfacing as if they were content.
-    const split = splitPageSource(raw);
-    const body = split.body;
+  const limit = Math.min(Math.max(Math.trunc(Number(limitValue)) || 50, 1), 200);
+  const skippedPaths = [];
+  const hits = [];
+  let truncated = false;
+  // Match the body while the scan has it. Keep bounded previews and references to the same
+  // DTOs until the whole scan has resolved duplicate IDs, including those in nonmatching Pages.
+  const onPage = (document, body) => {
+    if (truncated && compareDocuments(document, hits.at(-1).document) >= 0) return;
     if (
       criteria.length &&
       !evaluateSearchCriteria(criteria, {
@@ -1177,7 +1184,7 @@ async function workspaceMarkdownSearch(
         body,
       })
     ) {
-      continue;
+      return;
     }
     const matches = [];
     let matchCount = 0;
@@ -1196,25 +1203,32 @@ async function workspaceMarkdownSearch(
     // A query made only of constraints — `path:notes` alone — has no text to point at, so the
     // Page is reported with its first non-empty line rather than dropped for having no line hits.
     if (!query && criteria.length && matchCount === 0) {
-      const first = body.split(/\r\n|\n|\r/).findIndex((line) => line.trim());
+      const lines = body.split(/\r\n|\n|\r/);
+      const first = lines.findIndex((line) => line.trim());
       if (first >= 0) {
         matchCount = 1;
-        matches.push({ line: first + 1, preview: body.split(/\r\n|\n|\r/)[first].trim().slice(0, 240) });
+        matches.push({ line: first + 1, preview: lines[first].trim().slice(0, 240) });
       }
     }
-    if (matches.length) {
-      results.push({
-        id: document.id,
-        path: document.path,
-        name: document.name,
-        title: document.title,
-        matches,
-        matchCount,
-      });
-      if (results.length >= limit) break;
+    if (!matches.length) return;
+    hits.push({ document, matches, matchCount });
+    if (hits.length > limit) {
+      truncated = true;
+      hits.sort((a, b) => compareDocuments(a.document, b.document));
+      hits.pop();
     }
-  }
-  return results;
+  };
+  await workspaceScan(rootValue, excludeDirs, { onPage, skippedPaths });
+  if (!truncated) hits.sort((a, b) => compareDocuments(a.document, b.document));
+  const results = hits.map(({ document, matches, matchCount }) => ({
+    id: document.id,
+    path: document.path,
+    name: document.name,
+    title: document.title,
+    matches,
+    matchCount,
+  }));
+  return includeDetails ? { results, truncated, skippedPaths } : results;
 }
 
 async function canonicalWorkspaceRoot(rootValue) {

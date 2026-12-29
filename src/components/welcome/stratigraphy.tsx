@@ -1,252 +1,164 @@
 "use client";
 
-// i18n keys consumed by this component (assumed present at welcome.<key>):
-//   stratigraphyWordsSuffix   "w"
-//   firstRunTag               "Welcome to doxmind."
-//   firstRunHeading           "A quiet place to write, on your disk."
-//   firstRunNewTitle          title for the untitled-buffer action
-//   firstRunNewBody           body for the untitled-buffer action
-//   firstRunOpenFolderTitle   title for the workspace-folder action
-//   firstRunOpenFolderBody    body for the workspace-folder action
-//   firstRunLocalNote         quiet filesystem promise under the actions
-//   recentTag                 "Welcome back."
-//   recentHeading             heading for the recent-project state
-//   recentBody                short body for the recent-project state
-//   recentSectionTitle        "Recent"
-//   recentStatus              "Last opened"
-//   quickActions              "Quick actions"
-//   actionNew                 "New"
-//   actionOpenFolder          "Open Folder"
-
-import { useMemo, useRef, useState, type ComponentType } from "react";
-import { useTranslations } from "next-intl";
-import { motion } from "framer-motion";
-import { ArrowUpRight, FilePlus2, FileText, FolderOpen } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { formatRelativeTime, type WelcomeVariantProps } from "@/components/welcome/types";
+import { useId, useMemo, useRef, useState } from "react";
+import { useFormatter, useLocale, useNow, useTranslations } from "next-intl";
+import { ArrowRight, FilePlus, FileText, Folder, FolderOpen } from "@/components/icons";
+import { DocumentGlyph } from "@/components/icons/document-glyphs";
+import { Logo, LogoMark } from "@/components/ui/logo";
+import { LaunchChoice, ResumePage } from "./launch-actions";
+import { compactPath } from "./compact-path";
+import styles from "./launch.module.css";
+import type { WelcomeRecentFile, WelcomeVariantProps } from "@/components/welcome/types";
 
 const LAYER_LIMIT = 6;
-
-const containerVariants = {
-  hidden: { opacity: 0 },
-  visible: { opacity: 1, transition: { duration: 0.12 } },
-};
 
 interface RecentEntry {
   key: string;
   title: string;
   subtitle: string;
   preview: string;
-  words: number;
-  when: string;
-  isDocument: boolean;
+  opened?: number;
+  words?: number;
+  file?: WelcomeRecentFile;
   onActivate: () => void;
+  resume?: { path: string; line: number; onActivate: () => void };
 }
 
-/**
- * Compact an absolute path for display: abbreviate the home directory to `~`
- * and middle-ellipsize deep paths so the meaningful tail (the segments nearest
- * the file) stays visible instead of being clipped by CSS `truncate`. The full
- * path remains available via the row's `title` tooltip.
- */
-export function compactPath(rawPath: string): string {
-  const normalized = rawPath.replaceAll("\\", "/").replace(/\/+$/, "");
-  if (!normalized) return rawPath;
-  const home = normalized
-    .replace(/^\/Users\/[^/]+(?=\/|$)/, "~")
-    .replace(/^[A-Za-z]:\/Users\/[^/]+(?=\/|$)/, "~")
-    .replace(/^\/home\/[^/]+(?=\/|$)/, "~");
-  const hasRoot = home.startsWith("/");
-  const parts = home.split("/").filter(Boolean);
-  if (parts.length <= 5) return home || "/";
-  const compact = [...parts.slice(0, 2), "…", ...parts.slice(-2)].join("/");
-  return hasRoot ? `/${compact}` : compact;
-}
+type Actions = Pick<WelcomeVariantProps, "onCreateNew" | "onOpenFolder">;
 
-interface FirstRunAction {
-  title: string;
-  body: string;
-  icon: ComponentType<{ className?: string }>;
-  onClick: () => void;
-}
-
-interface FirstRunStateProps {
-  tag: string;
-  heading: string;
-  note: string;
-  actions: FirstRunAction[];
-}
-
-interface RecentStateProps {
-  tag: string;
-  heading: string;
-  body: string;
-  sectionTitle: string;
-  recentStatus: string;
-  quickActionsTitle: string;
-  entries: RecentEntry[];
-  actionNew: string;
-  actionOpenFolder: string;
-  onCreateNew: () => void;
-  onOpenFolder: () => void;
-}
-
-// Brand-new-user state: a compact launch surface with only real actions.
-// No numbered onboarding: the first screen should behave like a workbench,
-// not a tutorial pretending every sentence is clickable.
-function FirstRunState({ tag, heading, note, actions }: FirstRunStateProps) {
+function FirstRunState({
+  onCreateNew,
+  onOpenFolder,
+  isDesktopShell,
+}: Actions & Pick<WelcomeVariantProps, "isDesktopShell">) {
+  const t = useTranslations("welcome");
   return (
-    <div className="flex flex-1 flex-col justify-center pb-12 pt-6">
-      <div className="text-[13px] text-muted-foreground">{tag}</div>
-      <h1 className="mt-2 text-[30px] font-semibold leading-[1.15] tracking-[-0.022em] text-foreground">
-        {heading}
-      </h1>
-
-      <div className="mt-12 grid gap-3 sm:grid-cols-2">
-        {actions.map((action) => {
-          const Icon = action.icon;
-          return (
-            <button
-              key={action.title}
-              type="button"
-              onClick={action.onClick}
-              aria-label={action.title}
-              className={cn(
-                "group flex min-h-[126px] flex-col justify-between rounded-lg border border-border bg-background/40 p-4 text-left",
-                "transition-colors duration-150 hover:border-foreground/25 hover:bg-muted/35",
-                "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              )}
-            >
-              <Icon className="h-5 w-5 text-muted-foreground transition-colors group-hover:text-foreground" />
-              <span>
-                <span className="block text-[16px] font-semibold tracking-[-0.012em] text-foreground">
-                  {action.title}
-                </span>
-                <span className="mt-1.5 block text-[13.5px] leading-snug text-muted-foreground">
-                  {action.body}
-                </span>
-              </span>
-            </button>
-          );
-        })}
+    <>
+      <header className="flex flex-col items-center text-center">
+        <Logo animated={false} decorative />
+        <h1 className="sr-only">{t("firstRunTag")}</h1>
+        <p className={styles.intro}>{t("firstRunLocalNote")}</p>
+      </header>
+      <div className={styles.choices}>
+        <LaunchChoice
+          kind="write"
+          label={t("firstRunNewTitle")}
+          detail={t("firstRunNewBody")}
+          onClick={onCreateNew}
+        />
+        <LaunchChoice
+          kind="folder"
+          label={t("firstRunOpenFolderTitle")}
+          detail={t("firstRunOpenFolderBody")}
+          onClick={onOpenFolder}
+        />
       </div>
-
-      <p className="mt-5 max-w-[34rem] border-t border-border pt-4 text-[13.5px] leading-relaxed text-muted-foreground">
-        {note}
-      </p>
-    </div>
+      {isDesktopShell && <p className={styles.hint}>{t("dropToOpen")}</p>}
+    </>
   );
 }
 
-function RecentState({
-  tag,
-  heading,
-  body,
-  sectionTitle,
-  recentStatus,
-  quickActionsTitle,
-  entries,
-  actionNew,
-  actionOpenFolder,
-  onCreateNew,
-  onOpenFolder,
-}: RecentStateProps) {
+function RecentState({ entries, onCreateNew, onOpenFolder }: Actions & { entries: RecentEntry[] }) {
+  const t = useTranslations("welcome");
+  const format = useFormatter();
+  const now = useNow();
+  const listId = useId();
+  const [latest] = entries;
   return (
-    <div className="flex flex-1 flex-col justify-center pb-12 pt-6">
-      <div className="text-[13px] text-muted-foreground">{tag}</div>
-      <h1 className="mt-2 text-[30px] font-semibold leading-[1.15] tracking-[-0.022em] text-foreground">
-        {heading}
-      </h1>
-      <p className="mt-3 max-w-[34rem] text-[14px] leading-relaxed text-muted-foreground">{body}</p>
-
-      <div className="mt-9 grid gap-5 md:grid-cols-[minmax(0,1fr)_220px]">
-        <section className="min-w-0">
-          <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-[10.5px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
-              {sectionTitle}
-            </h2>
-            <span className="text-[11px] text-muted-foreground/70">{recentStatus}</span>
-          </div>
-
-          <motion.ol
-            className="m-0 list-none overflow-hidden rounded-lg border border-border bg-background/35 p-0"
-            variants={containerVariants}
-            initial="hidden"
-            animate="visible"
-          >
-            {entries.map((entry, index) => {
-              const Icon = entry.isDocument ? FileText : FolderOpen;
-              return (
-                <li key={entry.key} className={index === 0 ? "" : "border-t border-border"}>
+    <>
+      <LogoMark size={32} />
+      <h1 className="sr-only">{t("recentTag")}</h1>
+      {latest.resume && (
+        <ResumePage
+          path={latest.resume.path}
+          line={latest.resume.line}
+          workspace={latest.title}
+          describedBy={listId + 0}
+          onClick={latest.resume.onActivate}
+        />
+      )}
+      <section className={styles.recents}>
+        <h2>{t("recentSectionTitle")}</h2>
+        <ol>
+          {entries.map((entry, index) => {
+            // The first folder already has its own full-width resume target above.
+            const resume = index > 0 ? entry.resume : undefined;
+            return (
+              <li key={entry.key}>
+                <div className={resume ? styles.pair : undefined}>
                   <button
                     type="button"
+                    id={listId + index}
                     onClick={entry.onActivate}
-                    title={entry.subtitle}
-                    className={cn(
-                      "group flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors duration-150 hover:bg-muted/35",
-                      "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                    )}
+                    title={entry.key}
+                    className={styles.item}
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted/45 text-muted-foreground transition-colors group-hover:text-foreground">
-                      <Icon className="h-4 w-4" />
+                    {entry.file ? (
+                      <DocumentGlyph file={entry.file} className="h-[18px] w-[18px] shrink-0" />
+                    ) : (
+                      <Folder className="h-[18px] w-[18px] shrink-0" />
+                    )}
+                    <bdi className={styles.name}>{entry.title}</bdi>
+                    <span className={styles.path} dir="rtl">
+                      <bdi dir="ltr">{compactPath(entry.subtitle)}</bdi>
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-semibold tracking-[-0.012em] text-foreground">
-                        {entry.title}
+                    {!!entry.words && (
+                      <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                        {format.number(entry.words)}
+                        {t("stratigraphyWordsSuffix")}
                       </span>
-                      <span className="mt-0.5 block truncate text-[12.5px] text-muted-foreground">
-                        {compactPath(entry.subtitle)}
+                    )}
+                    {entry.opened !== undefined && Number.isFinite(entry.opened) && (
+                      <span className="shrink-0 text-sm text-muted-foreground">
+                        <span className="sr-only">{t("lastOpened")} </span>
+                        {format.relativeTime(entry.opened, now)}
                       </span>
-                    </span>
-                    <span className="shrink-0 text-[11px] text-muted-foreground/75">
-                      {entry.when}
-                    </span>
-                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70 opacity-0 transition-opacity group-hover:opacity-100" />
+                    )}
                   </button>
-                  {index === 0 && entry.preview ? (
-                    <div className="border-t border-border/70 px-14 py-2 text-[13px] leading-relaxed text-muted-foreground">
-                      {entry.preview}
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </motion.ol>
-        </section>
-
-        <section>
-          <h2 className="mb-2 text-[10.5px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
-            {quickActionsTitle}
-          </h2>
-          <div className="grid gap-2">
-            <button
-              type="button"
-              onClick={onCreateNew}
-              className={cn(
-                "flex h-11 items-center gap-2 rounded-lg border border-border bg-background/35 px-3 text-left text-[13.5px] font-medium text-foreground",
-                "transition-colors hover:border-foreground/25 hover:bg-muted/35",
-                "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              )}
-            >
-              <FilePlus2 className="h-4 w-4 text-muted-foreground" />
-              {actionNew}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenFolder}
-              className={cn(
-                "flex h-11 items-center gap-2 rounded-lg border border-border bg-background/35 px-3 text-left text-[13.5px] font-medium text-foreground",
-                "transition-colors hover:border-foreground/25 hover:bg-muted/35",
-                "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              )}
-            >
-              <FolderOpen className="h-4 w-4 text-muted-foreground" />
-              {actionOpenFolder}
-            </button>
-          </div>
-        </section>
-      </div>
-    </div>
+                  {resume && (
+                    <button
+                      type="button"
+                      onClick={resume.onActivate}
+                      aria-label={[
+                        t("continueWriting"),
+                        resume.path,
+                        t("resumeLine", { line: resume.line }),
+                      ].join(" ")}
+                      aria-describedby={listId + index}
+                      title={resume.path}
+                      className={styles.item}
+                    >
+                      <FileText className="h-[18px] w-[18px] shrink-0" />
+                      <span className="truncate text-left" dir="rtl">
+                        <bdi dir="ltr">{resume.path}</bdi>
+                      </span>
+                      <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">
+                        {t("resumeLine", { line: resume.line })}
+                      </span>
+                      <ArrowRight className={styles.arrow} />
+                    </button>
+                  )}
+                </div>
+                {index === 0 && entry.preview && entry.preview !== entry.subtitle && (
+                  <p className="break-words pb-3 pl-10 text-muted-foreground">{entry.preview}</p>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+      <section className={styles.actions}>
+        <h2 className="sr-only">{t("quickActions")}</h2>
+        <button type="button" onClick={onCreateNew} className={styles.action}>
+          <FilePlus className="h-4 w-4" />
+          {t("actionNew")}
+        </button>
+        <button type="button" onClick={onOpenFolder} className={styles.action}>
+          <FolderOpen className="h-4 w-4" />
+          {t("actionOpenFolder")}
+        </button>
+      </section>
+    </>
   );
 }
 
@@ -261,6 +173,7 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
     onDropFiles,
   } = props;
   const t = useTranslations("welcome");
+  const locale = useLocale();
 
   // OS file/folder drag-and-drop. We only react to "Files" drags (not internal
   // element drags) and preventDefault so Electron doesn't navigate the window
@@ -311,84 +224,58 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
       title: workspace.name,
       subtitle: workspace.parent,
       preview: "",
-      words: 0,
-      // Folders have no timestamp; leave the trailing slot empty instead of
-      // repeating the parent path the subtitle already shows.
-      when: "",
-      isDocument: false,
       onActivate: () => onOpenRecentWorkspace(workspace.path),
+      resume: workspace.lastPage && {
+        ...workspace.lastPage,
+        onActivate: () => onOpenRecentWorkspace(workspace.path, workspace.lastPage?.path),
+      },
     }));
     const fileEntries: RecentEntry[] = recentFiles.map((file) => ({
       key: file.absolutePath,
       title: file.name,
       subtitle: file.workspacePath,
       preview: file.preview,
+      opened: Date.parse(file.lastOpened),
       words: file.wordCount,
-      when: file.lastOpened ? formatRelativeTime(file.lastOpened) : file.documentType,
-      isDocument: true,
+      file,
       onActivate: () => onOpenRecentFile(file),
     }));
     return [...folderEntries, ...fileEntries].slice(0, LAYER_LIMIT);
   }, [recentFiles, recentWorkspaces, onOpenRecentFile, onOpenRecentWorkspace]);
 
-  // First-run = brand-new user with no document or workspace history at all.
-  // The standard list/header chrome doesn't make sense here — there's nothing
-  // to label and nothing to show — so swap to a typographic welcome that
-  // points at the action bar below.
-  const isFirstRun = recentFiles.length === 0 && recentWorkspaces.length === 0;
+  const isFirstRun = recentEntries.length === 0;
 
   return (
     <div
-      className="relative flex flex-1 flex-col overflow-hidden bg-background pt-6 text-foreground"
+      lang={locale}
+      className="relative flex min-h-0 flex-1 flex-col"
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       {isDragging ? (
-        <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center rounded-2xl bg-background/70 ring-1 ring-inset ring-border backdrop-blur-sm">
-          <div className="flex items-center gap-2 rounded-full bg-muted/60 px-4 py-2 text-[13px] text-muted-foreground">
-            <FolderOpen className="h-4 w-4" />
-            {t("dropToOpen")}
-          </div>
+        <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center gap-3 rounded-lg border border-dashed border-foreground bg-background/95 text-lg font-medium text-foreground">
+          <FolderOpen className="h-5 w-5" aria-hidden />
+          {t("dropToOpen")}
         </div>
       ) : null}
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-hidden px-8">
-        {isFirstRun ? (
-          <FirstRunState
-            tag={t("firstRunTag")}
-            heading={t("firstRunHeading")}
-            note={t("firstRunLocalNote")}
-            actions={[
-              {
-                title: t("firstRunNewTitle"),
-                body: t("firstRunNewBody"),
-                icon: FilePlus2,
-                onClick: onCreateNew,
-              },
-              {
-                title: t("firstRunOpenFolderTitle"),
-                body: t("firstRunOpenFolderBody"),
-                icon: FolderOpen,
-                onClick: onOpenFolder,
-              },
-            ]}
-          />
-        ) : (
-          <RecentState
-            tag={t("recentTag")}
-            heading={t("recentHeading")}
-            body={t("recentBody")}
-            sectionTitle={t("recentSectionTitle")}
-            recentStatus={t("recentStatus")}
-            quickActionsTitle={t("quickActions")}
-            entries={recentEntries}
-            actionNew={t("actionNew")}
-            actionOpenFolder={t("actionOpenFolder")}
-            onCreateNew={onCreateNew}
-            onOpenFolder={onOpenFolder}
-          />
-        )}
+      <div className={styles.surface}>
+        <div className={styles.content}>
+          {isFirstRun ? (
+            <FirstRunState
+              isDesktopShell={props.isDesktopShell}
+              onCreateNew={onCreateNew}
+              onOpenFolder={onOpenFolder}
+            />
+          ) : (
+            <RecentState
+              entries={recentEntries}
+              onCreateNew={onCreateNew}
+              onOpenFolder={onOpenFolder}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

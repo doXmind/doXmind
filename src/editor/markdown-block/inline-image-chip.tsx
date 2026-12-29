@@ -1,6 +1,6 @@
 "use client";
 
-import { ImageIcon } from "lucide-react";
+import { Image as ImageIcon } from "@/components/icons";
 
 /**
  * The one rendering of an inline image, used by the preview and by the editing surface.

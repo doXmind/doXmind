@@ -1,17 +1,40 @@
 "use client";
 
-import * as LucideIcons from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import {
+  Code,
+  GitBranch,
+  Heading1,
+  Heading2,
+  Heading3,
+  Image,
+  List,
+  ListChecks,
+  ListOrdered,
+  Minus,
+  Pilcrow,
+  Sigma,
+  Table,
+  TextQuote,
+} from "@/components/icons";
 
-/**
- * A command's Lucide icon, by name, falling back to a neutral glyph.
- *
- * Its own module because two surfaces draw the same command list — the caret-anchored slash panel in
- * `markdown-block-row.tsx` and the gutter `+`'s insert menu in `block-gutter-controls.tsx` — and the
- * row already imports the gutter controls, so exporting it from either would close a cycle.
- */
+const glyphs = {
+  Code,
+  GitBranch,
+  Heading1,
+  Heading2,
+  Heading3,
+  Image,
+  List,
+  ListChecks,
+  ListOrdered,
+  Minus,
+  Pilcrow,
+  Sigma,
+  Table,
+  TextQuote,
+};
+
 export function SlashCommandIcon({ name }: { name: string }) {
-  const icons = LucideIcons as unknown as Record<string, LucideIcon | undefined>;
-  const Icon = icons[name] ?? LucideIcons.Pilcrow;
+  const Icon = Object.hasOwn(glyphs, name) ? glyphs[name as keyof typeof glyphs] : Pilcrow;
   return <Icon className="h-4 w-4" aria-hidden="true" />;
 }

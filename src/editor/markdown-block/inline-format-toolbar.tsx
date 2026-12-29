@@ -9,7 +9,7 @@ import {
   Link2,
   MoreHorizontal,
   Strikethrough,
-} from "lucide-react";
+} from "@/components/icons";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 

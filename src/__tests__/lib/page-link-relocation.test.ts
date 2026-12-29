@@ -112,6 +112,7 @@ describe("planPageLinkRelocation", () => {
             {
               kind: "wiki",
               targetId: "target",
+              line: 1,
               range: { from: wikiFrom, to: wikiFrom + "Target".length },
               before: "Target",
               after: "../Archive/Roadmap",
@@ -119,6 +120,7 @@ describe("planPageLinkRelocation", () => {
             {
               kind: "markdown",
               targetId: "target",
+              line: 1,
               range: { from: markdownFrom, to: markdownFrom + "./Target.MD".length },
               before: "./Target.MD",
               after: "../Archive/Roadmap.MD",
@@ -139,6 +141,36 @@ describe("planPageLinkRelocation", () => {
     expect(adapter.rename).not.toHaveBeenCalled();
     expect(adapter.move).not.toHaveBeenCalled();
     expect(adapter.delete).not.toHaveBeenCalled();
+  });
+
+  it("keeps Wiki spaces literal and encodes bare Markdown destinations", async () => {
+    const target = pageEntry("target", "Decision.md");
+    const page = pageEntry("plan", "Plan.md");
+    const markdown = "See [[Decision#Release]] here.\r\n\r\n[Read](Decision.md#Release)\r\n";
+    const adapter = adapterFixture(
+      [target, page],
+      new Map([
+        [target.handle.id, content(target, "# Notes\n\n## Release\n", "rev-1")],
+        [page.handle.id, content(page, markdown, "rev-2")],
+      ])
+    );
+
+    const plan = await planPageLinkRelocation(adapter, {
+      pageId: "target",
+      fromPath: "Decision.md",
+      toPath: "Release notes.md",
+    });
+
+    expect(plan.skipped).toEqual([]);
+    expect(plan.writes).toHaveLength(1);
+    expect(plan.writes[0].markdown).toBe(
+      "See [[Release notes#Release]] here.\r\n\r\n[Read](Release%20notes.md#Release)\r\n"
+    );
+    expect(plan.writes[0].replacements[0]).toMatchObject({
+      range: { from: 6, to: 14 },
+      before: "Decision",
+      after: "Release notes",
+    });
   });
 
   it("repairs an embed target while preserving its marker, fragment, and label", async () => {
@@ -217,9 +249,39 @@ describe("planPageLinkRelocation", () => {
           from: markdown.indexOf("Target"),
           to: markdown.indexOf("Target") + "Target".length,
         },
+        line: 1,
         reason: "ambiguous",
       },
     ]);
+  });
+
+  it("locates changed and skipped links by original body line across mixed line endings", async () => {
+    const target = pageEntry("target", "Notes/Target.md");
+    const other = pageEntry("other", "Other/Target.md");
+    const page = pageEntry("page", "Plan.md");
+    const prefix = "# Plan\r\n\r\n```\n[[Notes/Target]]\n```\r\n\r\n";
+    const body =
+      prefix + "😀 [read](Notes/Target.md)\r\n[[Target]]\r[[Notes/Target#A]] [[Notes/Target]]";
+    const adapter = adapterFixture(
+      [target, other, page],
+      new Map([
+        [target.handle.id, content(target, "Target", "rev-1")],
+        [other.handle.id, content(other, "Other", "rev-2")],
+        [page.handle.id, content(page, body, "rev-3", { title: "Plan" })],
+      ])
+    );
+
+    const plan = await planPageLinkRelocation(adapter, {
+      pageId: "target",
+      fromPath: "Notes/Target.md",
+      toPath: "Release notes.md",
+    });
+
+    expect(plan.writes[0].replacements.map((change) => change.line)).toEqual([7, 9, 9]);
+    expect(plan.skipped).toMatchObject([{ sourcePath: "Plan.md", line: 8, reason: "ambiguous" }]);
+    expect(plan.writes[0].markdown).toBe(
+      prefix + "😀 [read](Release%20notes.md)\r\n[[Target]]\r[[Release notes#A]] [[Release notes]]"
+    );
   });
 
   it("repairs relative outgoing links inside the Page that is moving", async () => {
@@ -596,6 +658,7 @@ describe("planFolderLinkRelocation", () => {
           from: dailyMarkdown.indexOf("Target"),
           to: dailyMarkdown.indexOf("Target") + "Target".length,
         },
+        line: 1,
         reason: "ambiguous",
       },
       {
@@ -607,6 +670,7 @@ describe("planFolderLinkRelocation", () => {
           from: movingMarkdown.indexOf("./Missing.md"),
           to: movingMarkdown.indexOf("./Missing.md") + "./Missing.md".length,
         },
+        line: 1,
         reason: "unsafe",
       },
     ]);
@@ -633,6 +697,7 @@ describe("planFolderLinkRelocation", () => {
         replacements: [
           expect.objectContaining({
             kind: "asset",
+            line: 3,
             before: "../shared/logo.png",
             after: "../../shared/logo.png",
           }),

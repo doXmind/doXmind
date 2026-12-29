@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { act, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * Which Blocks were re-rendered, observed through the editing projection every row builds.
  *
  * A row keeps its projection in a `useMemo` keyed on `block`, and `getSnapshot()` hands out a fresh
- * Block object on every call — so a row that actually re-renders always lands here, and a row the
+ * Block object on every revision — so a row that actually re-renders always lands here, and a row the
  * memo skips never does. This is how the "typing does not touch the other rows" test pins the
  * mechanism; a wall-clock assertion would be flaky.
  */
@@ -25,12 +26,16 @@ vi.mock("@/editor/markdown-block/block-editing-projection", async (importOrigina
   };
 });
 
+import * as blockSource from "@/editor/markdown-block/markdown-block-source";
 import { MarkdownBlockDocument } from "@/editor/markdown-block/markdown-block-document";
+import { ClientIntlProvider } from "@/i18n/intl-provider";
 import {
   MarkdownBlockRuntime,
   type MarkdownImageServices,
   type MarkdownTransclusionServices,
 } from "@/editor/markdown-block/markdown-block-runtime";
+import * as nativeShell from "@/lib/native-shell";
+import { useRecentPages } from "@/stores/recent-pages";
 import { eventBus } from "@/lib/events";
 import type { KnowledgeSourceIndex } from "@/lib/knowledge-index";
 import { useEditorRefStore } from "@/stores/editor-ref-store";
@@ -155,7 +160,7 @@ describe("MarkdownBlockRuntime", () => {
     vi.useFakeTimers();
     updateFile.mockClear();
     createTransientFile.mockClear();
-    useFileStore.setState({ updateFile });
+    useFileStore.setState({ updateFile, isRelocating: false });
     useEditorStore.setState({ isDirty: false, isSaving: false, lastSavedAt: null });
     useEditorRefStore.setState({
       requestSave: null,
@@ -282,6 +287,23 @@ describe("MarkdownBlockRuntime", () => {
     expect(screen.getByText("under one")).toBeInTheDocument();
   });
 
+  it("does not carry a folded section into another Page with the same Block ids", () => {
+    const { rerender } = render(
+      <MarkdownBlockRuntime file={{ ...file, content: "# Title\n\nAlpha\n" }} />
+    );
+    act(() => useEditorRefStore.getState().requestFoldAll?.(true));
+    expect(screen.queryByText("Alpha")).toBeNull();
+    rerender(
+      <MarkdownBlockRuntime file={{ ...file, id: "page-2", content: "# Title\n\nBeta\n" }} />
+    );
+    expect(screen.getByText("Beta")).toBeVisible();
+    expect(screen.getByText("Beta").closest("[data-native-block-row]")).toHaveAttribute(
+      "aria-label",
+      "Text, block 2 of 2"
+    );
+    expect(updateFile).not.toHaveBeenCalled();
+  });
+
   it("reveals a folded section when the caret is sent inside it", async () => {
     const content = "# One\n\nhidden needle\n\n# Two\n\ntail\n";
     render(<MarkdownBlockRuntime file={{ ...file, content }} />);
@@ -300,6 +322,145 @@ describe("MarkdownBlockRuntime", () => {
     });
 
     expect(screen.getByLabelText("Markdown block")).toHaveValue("hidden needle");
+  });
+
+  it("rejects a saved reference if the mounted Page changed during navigation", () => {
+    const page = { ...file, sourceRevision: "r2", content: "# Intro\n\nInserted\n\nSource\n" };
+    render(<MarkdownBlockRuntime file={page} />);
+    act(() => usePageSessionStore.getState().requestReveal(page.id, 3, 0, "r1"));
+    expect(usePageSessionStore.getState().revealRequest).toBeNull();
+    expect(screen.queryByLabelText("Markdown block")).toBeNull();
+    expect(useNotificationStore.getState().errors).toHaveLength(1);
+    act(() => usePageSessionStore.getState().requestReveal(page.id, 5, 0, "r2"));
+    expect(screen.getByLabelText("Markdown block")).toHaveValue("Source");
+  });
+
+  describe("recent caret", () => {
+    const page: FileItem = {
+      ...file,
+      content: "# Intro\r\n\r\nFirst line\r\n中文😀继续\r\n",
+      storageHandle: { mode: "disk", id: file.id, kind: "document", relPath: "中文.md" },
+    };
+    const position = { root: "/work", path: "中文.md", line: 4, column: 4 };
+
+    beforeEach(() => {
+      const { rootPath, openTarget } = useFileStore.getState();
+      useFileStore.setState({ rootPath: "/work", openTarget: "folder" });
+      useRecentPages.getState().clear();
+      return () => {
+        useFileStore.setState({ rootPath, openTarget });
+        useRecentPages.getState().clear();
+      };
+    });
+
+    it("remembers the UTF-16 source column after blur and restores only the caret", () => {
+      const { unmount } = render(<MarkdownBlockRuntime file={page} />);
+      fireEvent.click(screen.getByText(/First line/));
+      const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      const offset = "First line\n中文😀".length;
+      field.setSelectionRange(offset, offset + 2, "backward");
+      fireEvent.blur(field);
+      expect(useRecentPages.getState().pages).toEqual([position]);
+      fireEvent.pointerDown(document.body);
+      unmount();
+      expect(useRecentPages.getState().pages).toEqual([position]);
+
+      const [recent] = useRecentPages.getState().pages;
+      usePageSessionStore.getState().requestReveal(page.id, recent.line, recent.column);
+      render(<MarkdownBlockRuntime file={page} />);
+      const restored = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      expect(restored).toHaveFocus();
+      expect([restored.selectionStart, restored.selectionEnd]).toEqual([offset, offset]);
+      expect(updateFile).not.toHaveBeenCalled();
+    });
+
+    it("resumes the exact character inside a formatted run after a CRLF soft break", () => {
+      const rich = { ...page, content: "# Intro\r\n\r\nFirst line\r\n前面 **中文😀继续**\r\n" };
+      const { unmount } = render(<MarkdownBlockRuntime file={rich} />);
+      fireEvent.click(screen.getByText("中文😀继续"));
+      const field = screen.getByLabelText("Markdown block");
+      const node = within(field).getByText("中文😀继续").firstChild!;
+      const before = useRecentPages.getState().pages;
+      setCollapsedDomSelection(node, 4);
+      fireEvent(document, new Event("selectionchange"));
+      expect(useRecentPages.getState().pages).toBe(before);
+      fireEvent.blur(field);
+      const saved = { ...position, column: "前面 **中文😀".length };
+      expect(useRecentPages.getState().pages).toEqual([saved]);
+      window.getSelection()?.removeAllRanges();
+      unmount();
+      expect(useRecentPages.getState().pages).toEqual([saved]);
+      usePageSessionStore.getState().requestReveal(page.id, saved.line, saved.column);
+      render(<MarkdownBlockRuntime file={rich} />);
+      expect(window.getSelection()?.focusNode?.textContent).toBe("中文😀继续");
+      expect(window.getSelection()?.focusOffset).toBe(4);
+      expect(updateFile).not.toHaveBeenCalled();
+    });
+
+    it("does not recreate a cleared location on blur, page hide or close", () => {
+      const { unmount } = render(<MarkdownBlockRuntime file={page} />);
+      fireEvent.click(screen.getByText(/First line/));
+      const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      expect(useRecentPages.getState().pages).toHaveLength(1);
+      useRecentPages.getState().clear();
+      fireEvent.blur(field);
+      window.dispatchEvent(new Event("pagehide"));
+      fireEvent.pointerDown(document.body);
+      unmount();
+      expect(useRecentPages.getState().pages).toEqual([]);
+    });
+
+    it("keeps the outgoing caret with its own Page on a switch without a blur event", () => {
+      const { rerender } = render(<MarkdownBlockRuntime file={page} />);
+      fireEvent.click(screen.getByText(/First line/));
+      const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      const offset = "First line\n中文😀".length;
+      field.setSelectionRange(offset, offset);
+      const other: FileItem = {
+        ...file,
+        id: "other",
+        storageHandle: { mode: "disk", id: "other", kind: "document", relPath: "other.md" },
+      };
+      rerender(<MarkdownBlockRuntime file={other} />);
+      expect(useRecentPages.getState().pages).toEqual([
+        { root: "/work", path: "other.md", line: 1 },
+        position,
+      ]);
+    });
+
+    it("records a moved caret on window close without writing recent history per keystroke", () => {
+      const stop = vi.fn();
+      const listen = vi.spyOn(nativeShell, "listenDesktop").mockReturnValue(stop);
+      try {
+        const { unmount } = render(<MarkdownBlockRuntime file={{ ...page, content: "Hello\n" }} />);
+        fireEvent.click(screen.getByText("Hello"));
+        const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+        const before = useRecentPages.getState().pages;
+        for (const value of ["你", "你好", "你好😀继续"]) {
+          fireEvent.change(field, { target: { value } });
+        }
+        field.setSelectionRange(4, 4);
+        expect(useRecentPages.getState().pages).toBe(before);
+        const close = listen.mock.calls.find(([name]) => name === "shell://close-requested");
+        close?.[1]({ event: "shell://close-requested", payload: null });
+        expect(useRecentPages.getState().pages).toEqual([{ ...position, line: 1 }]);
+        unmount();
+        expect(stop).toHaveBeenCalled();
+      } finally {
+        listen.mockRestore();
+      }
+    });
+
+    it("maps Markdown prefixes and clamps an outdated column after the file shrinks", () => {
+      render(<MarkdownBlockRuntime file={{ ...page, content: "## 中文😀继续\n" }} />);
+      act(() => usePageSessionStore.getState().requestReveal(page.id, 1, 7));
+      const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      expect(field.selectionStart).toBe(4);
+      act(() => usePageSessionStore.getState().requestReveal(page.id, 1, 100));
+      expect(field.selectionStart).toBe(field.value.length);
+      act(() => usePageSessionStore.getState().requestReveal(page.id, 1));
+      expect(field.selectionStart).toBe(0);
+    });
   });
 
   it("puts the caret in the Block a search hit's line falls inside", async () => {
@@ -321,6 +482,18 @@ describe("MarkdownBlockRuntime", () => {
     expect(screen.getByLabelText("Markdown block")).toHaveValue("Beta needle");
     // Consumed, so re-rendering for any other reason does not move the caret again.
     expect(usePageSessionStore.getState().revealRequest).toBe(null);
+  });
+
+  it("reveals a unique fragment in the mounted Page without saving", async () => {
+    render(<MarkdownBlockRuntime file={{ ...file, content: "Intro\n\nThe decision ^why\n" }} />);
+    act(() => {
+      usePageSessionStore.getState().requestFragment("page-1", { kind: "block", value: "why" });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByLabelText("Markdown block")).toHaveValue("The decision ^why");
+    expect(updateFile).not.toHaveBeenCalled();
   });
 
   it("ignores a reveal aimed at a different Page", async () => {
@@ -677,7 +850,7 @@ describe("MarkdownBlockRuntime", () => {
       await Promise.resolve();
     });
 
-    expect(openFile).toHaveBeenCalledWith("/workspace/Tasks/One.md");
+    expect(openFile).toHaveBeenCalledWith("/workspace/Tasks/One.md", expect.any(Function));
   });
 
   it("resolves and reads a local Markdown image without writing Page state", async () => {
@@ -1276,6 +1449,36 @@ describe("MarkdownBlockRuntime", () => {
     expect(usePageSessionStore.getState().outlineSession?.activeId).toBe("block-2");
   });
 
+  it("publishes a new outline session when switching between two Pages without headings", () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    rerender(<MarkdownBlockRuntime file={{ ...file, id: "page-2", content: "Other" }} />);
+    expect(usePageSessionStore.getState().outlineSession).toMatchObject({
+      pageId: "page-2",
+      headings: [],
+    });
+  });
+
+  it("replaces the outgoing body before paint while reusing unchanged rows", () => {
+    const phases: string[] = [];
+    const page = (id: string) => (
+      <Profiler
+        id="switch"
+        onRender={(_, phase) => {
+          if (screen.queryByText("Second")) phases.push(phase);
+        }}
+      >
+        <MarkdownBlockRuntime file={{ ...file, id, content: id + "\n\nCommon line" }} />
+      </Profiler>
+    );
+    const { rerender } = render(page("First"));
+    const common = screen.getByText("Common line");
+    rerender(page("Second"));
+    expect(screen.getByText("Common line")).toBe(common);
+    // A synchronous commit from a layout effect finishes before paint.
+    // Waiting for a passive effect here would be a separate "update".
+    expect(phases[0]).toBe("nested-update");
+  });
+
   it("replaces and clears the native outline session on Page switch and unmount", () => {
     const { rerender, unmount } = render(
       <MarkdownBlockRuntime file={{ ...file, content: "# Project\n\n## Next steps\n" }} />
@@ -1339,8 +1542,26 @@ describe("MarkdownBlockRuntime", () => {
     expect(updateFile).not.toHaveBeenCalled();
   });
 
-  it("blocks autosave when an external edit arrives over local changes", async () => {
+  it("does not autosave reverted text over a newer disk version", async () => {
     const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    fireEvent.click(screen.getByText("Hello"));
+    const textarea = screen.getByLabelText("Markdown block");
+    fireEvent.change(textarea, { target: { value: "HelloX" } });
+    fireEvent.change(textarea, { target: { value: "Hello" } });
+    expect(useEditorStore.getState().isDirty).toBe(false);
+
+    rerender(<MarkdownBlockRuntime file={{ ...file, content: "External\n" }} />);
+    expect(screen.getByText("External")).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(updateFile).not.toHaveBeenCalled();
+  });
+
+  it("blocks autosave when an external edit arrives over local changes", async () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
     fireEvent.click(screen.getByText("Hello"));
     fireEvent.change(screen.getByLabelText("Markdown block"), {
       target: { value: "Local draft" },
@@ -1359,8 +1580,33 @@ describe("MarkdownBlockRuntime", () => {
     expect(useEditorStore.getState().isDirty).toBe(true);
   });
 
+  it("compares against the latest disk body and reloads only on explicit choice", () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
+    fireEvent.click(screen.getByText("Hello"));
+    fireEvent.change(screen.getByLabelText("Markdown block"), { target: { value: "Draft" } });
+    rerender(<MarkdownBlockRuntime file={{ ...file, content: "External\n" }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Compare versions" }));
+    expect(screen.getByText("External")).toBeInTheDocument();
+    rerender(<MarkdownBlockRuntime file={{ ...file, content: "Revised\n" }} />);
+    expect(screen.getByText("Revised")).toBeInTheDocument();
+    expect(screen.queryByText("External")).toBeNull();
+    // An external undo restores the last saved bytes while this conflict is still visible.
+    rerender(<MarkdownBlockRuntime file={file} />);
+    expect(screen.getByText("Hello")).toBeInTheDocument();
+    expect(screen.queryByText("Revised")).toBeNull();
+    expect(updateFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Reload disk version" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Hello")).toBeInTheDocument();
+    expect(useEditorStore.getState().isDirty).toBe(false);
+  });
+
   it("says a blocked save is blocking the close, and takes the local version when asked", async () => {
-    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
     fireEvent.click(screen.getByText("Hello"));
     fireEvent.change(screen.getByLabelText("Markdown block"), {
       target: { value: "Local draft" },
@@ -1391,6 +1637,22 @@ describe("MarkdownBlockRuntime", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Markdown block")).toHaveValue("Local draft");
     expect(useEditorStore.getState().isDirty).toBe(false);
+  });
+
+  it("writes the chosen version even if local undo restored the pre-conflict text", async () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
+    fireEvent.click(screen.getByText("Hello"));
+    fireEvent.change(screen.getByLabelText("Markdown block"), { target: { value: "Draft" } });
+    rerender(<MarkdownBlockRuntime file={{ ...file, content: "Disk changed\n" }} />);
+    act(() => useEditorRefStore.getState().requestUndo?.());
+    expect(screen.getByLabelText("Markdown block")).toHaveValue("Hello");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Keep my version" }));
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(updateFile).toHaveBeenCalledWith("page-1", { content: "Hello\n" });
   });
 
   it("serializes saves so an older write cannot finish after a newer write", async () => {
@@ -1446,7 +1708,9 @@ describe("MarkdownBlockRuntime", () => {
   it("invalidates queued writes when an external conflict arrives", async () => {
     const firstWrite = deferred<void>();
     updateFile.mockImplementationOnce(() => firstWrite.promise).mockResolvedValue(undefined);
-    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
     fireEvent.click(screen.getByText("Hello"));
     const textarea = screen.getByLabelText("Markdown block");
     fireEvent.change(textarea, { target: { value: "First" } });
@@ -1529,6 +1793,21 @@ describe("MarkdownBlockRuntime", () => {
     expect(useEditorStore.getState().isDirty).toBe(false);
   });
 
+  it("blocks edits and native undo only for the duration of a relocation commit", () => {
+    render(<MarkdownBlockRuntime file={file} />);
+    fireEvent.click(screen.getByText("Hello"));
+    const input = screen.getByLabelText("Markdown block");
+    fireEvent.change(input, { target: { value: "Reviewed" } });
+    act(() => useFileStore.setState({ isRelocating: true }));
+    expect(screen.getByTestId("markdown-block-runtime")).toHaveAttribute("inert");
+    act(() => useEditorRefStore.getState().requestUndo?.());
+    expect(screen.getByLabelText("Markdown block")).toHaveValue("Reviewed");
+    act(() => useFileStore.setState({ isRelocating: false }));
+    expect(screen.getByTestId("markdown-block-runtime")).not.toHaveAttribute("inert");
+    act(() => useEditorRefStore.getState().requestUndo?.());
+    expect(screen.getByLabelText("Markdown block")).toHaveValue("Hello");
+  });
+
   it("cancels a pending autosave before a confirmed discard unmounts the Page", async () => {
     const { unmount } = render(<MarkdownBlockRuntime file={file} />);
     fireEvent.click(screen.getByText("Hello"));
@@ -1563,6 +1842,7 @@ describe("MarkdownBlockRuntime", () => {
     });
     expect(updateFile).toHaveBeenCalledTimes(1);
 
+    expect(useEditorStore.getState().isSaving).toBe(true);
     useEditorRefStore.getState().discardPendingChanges?.();
     unmount();
     await act(async () => {
@@ -1572,6 +1852,34 @@ describe("MarkdownBlockRuntime", () => {
     });
 
     expect(updateFile).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState()).toMatchObject({ isSaving: false, isDirty: false });
+  });
+
+  it("does not reload a discarded Page for a late write conflict", async () => {
+    const write = Promise.withResolvers<void>();
+    updateFile.mockImplementationOnce(() => write.promise);
+    const { unmount } = render(<MarkdownBlockRuntime file={file} />);
+    fireEvent.click(screen.getByText("Hello"));
+    fireEvent.change(screen.getByLabelText("Markdown block"), { target: { value: "Old" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(updateFile).toHaveBeenCalledTimes(1);
+
+    useEditorRefStore.getState().discardPendingChanges?.();
+    unmount();
+    const reload = vi
+      .spyOn(useFileStore.getState(), "loadFileContent")
+      .mockResolvedValue(undefined);
+    try {
+      await act(async () => {
+        write.reject(new Error("page_revision_conflict"));
+      });
+      expect(reload).not.toHaveBeenCalled();
+      expect(useEditorStore.getState()).toMatchObject({ isSaving: false, isDirty: false });
+    } finally {
+      reload.mockRestore();
+    }
   });
 
   it("replaces the selected text on Enter and focuses the new block", () => {
@@ -1691,6 +1999,45 @@ describe("MarkdownBlockRuntime", () => {
       );
     }
   );
+
+  it("never inserts or saves a late image import against another Page's first Block", async () => {
+    const asset = deferred<{ path: string; mime: string }>();
+    const imageServices: MarkdownImageServices = {
+      read: vi.fn(async () => ({
+        path: "assets/diagram.png",
+        mime: "image/png",
+        base64: "iVBORw0KGgo=",
+      })),
+      import: vi.fn(() => asset.promise),
+    };
+    useFileStore.setState({ rootPath: "/workspace" });
+    const first = { ...file, name: "Before.md" };
+    const { rerender } = render(
+      <MarkdownBlockRuntime file={first} imageServices={imageServices} />
+    );
+    fireEvent.click(screen.getByText("Hello"));
+    const raster = {
+      name: "diagram.png",
+      type: "image/png",
+      size: 8,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    };
+    await act(async () => {
+      fireEvent.paste(screen.getByLabelText("Markdown block"), {
+        clipboardData: { files: [raster], getData: () => "" },
+      });
+    });
+    expect(imageServices.import).toHaveBeenCalledOnce();
+    const next = { ...file, name: "After.md", id: "page-2", content: "Another Page\n" };
+    rerender(<MarkdownBlockRuntime file={next} imageServices={imageServices} />);
+    await act(async () => {
+      asset.resolve({ path: "assets/diagram.png", mime: "image/png" });
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(updateFile).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().isDirty).toBe(false);
+    expect(screen.getByText("Another Page")).toBeInTheDocument();
+  });
 
   it("pastes mixed line endings as exact CRLF Blocks and keeps one undo checkpoint", async () => {
     const original = "Alpha tail\r\n\r\nKeep\r\n";
@@ -1947,7 +2294,7 @@ describe("MarkdownBlockRuntime", () => {
     });
     expect(updateFile).toHaveBeenLastCalledWith(
       "page-1",
-      expect.objectContaining({ content: "Third\n\nFirst\n\nSecond\n\n" })
+      expect.objectContaining({ content: "Third\n\nFirst\n\nSecond\n" })
     );
   });
 
@@ -2047,6 +2394,74 @@ describe("MarkdownBlockRuntime", () => {
       await useEditorRefStore.getState().requestSave?.();
     });
     expect(updateFile).toHaveBeenLastCalledWith("page-1", { content: original });
+  });
+
+  it.each(["ArrowDown", "ArrowUp"] as const)(
+    "restores a keyboard Block selection after a longer Markdown paste with Shift+%s",
+    async (key) => {
+      const content = "# 标题\r\n甲😀\r\n\r\n乙\r\n \t\r\n保留\r\n";
+      const { container } = render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+      const down = key === "ArrowDown";
+      fireEvent.click(screen.getByText(down ? "甲😀" : "乙"));
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Markdown block");
+      const edge = down ? field.value.length : 0;
+      field.setSelectionRange(edge, edge);
+      expect(fireEvent.keyDown(field, { key, shiftKey: true })).toBe(false);
+      const selected = () =>
+        container.querySelectorAll<HTMLElement>('[data-block-selected="true"]');
+      expect(selected()).toHaveLength(2);
+      expect(selected()[down ? 1 : 0]).toHaveFocus();
+
+      expect(
+        fireEvent.paste(document.activeElement!, {
+          clipboardData: { getData: () => "一\n\n二\n\n三\n\n四😀" },
+        })
+      ).toBe(false);
+      const pasted = "# 标题\r\n一\r\n\r\n二\r\n\r\n三\r\n\r\n四😀\r\n \t\r\n保留\r\n";
+      const assertCaret = () => {
+        const last = screen.getByLabelText<HTMLTextAreaElement>("Markdown block");
+        expect(last).toHaveFocus();
+        expect(last).toHaveValue("四😀");
+        expect([last.selectionStart, last.selectionEnd]).toEqual([3, 3]);
+      };
+      const save = async (expected: string) => {
+        await act(async () => {
+          await useEditorRefStore.getState().requestSave?.();
+        });
+        expect.soft(updateFile).toHaveBeenLastCalledWith(file.id, { content: expected });
+      };
+      assertCaret();
+      await save(pasted);
+      fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+      await save(content);
+      expect(selected()).toHaveLength(2);
+      expect(selected()[0]).toHaveTextContent("甲😀");
+      expect(selected()[1]).toHaveTextContent("乙");
+      expect(selected()[down ? 1 : 0]).toHaveFocus();
+
+      fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true, shiftKey: true });
+      assertCaret();
+      await save(pasted);
+    }
+  );
+
+  it("extends only from the moving end of a text selection and ignores IME boundary keys", () => {
+    const { container } = render(
+      <MarkdownBlockRuntime file={{ ...file, content: "Before\n\nMiddle\n\nAfter\n" }} />
+    );
+    fireEvent.click(screen.getByText("Middle"));
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Markdown block");
+    field.setSelectionRange(2, 6, "backward");
+    expect(fireEvent.keyDown(field, { key: "ArrowDown", shiftKey: true })).toBe(true);
+    field.setSelectionRange(0, 3, "forward");
+    expect(fireEvent.keyDown(field, { key: "ArrowUp", shiftKey: true })).toBe(true);
+    field.setSelectionRange(6, 6);
+    fireEvent.compositionStart(field);
+    fireEvent.keyDown(field, { key: "ArrowDown", shiftKey: true, isComposing: true });
+    fireEvent.compositionEnd(field);
+    expect(field).toHaveFocus();
+    expect(container.querySelectorAll('[data-block-selected="true"]')).toHaveLength(0);
+    expect(useEditorStore.getState().isDirty).toBe(false);
   });
 
   it("keeps an empty clipboard paste over a Block selection as an exact no-op", () => {
@@ -2431,7 +2846,7 @@ describe("MarkdownBlockRuntime", () => {
     });
     expect(updateFile).toHaveBeenLastCalledWith(
       "page-1",
-      expect.objectContaining({ content: "Second\n\nFirst\n\n" })
+      expect.objectContaining({ content: "Second\n\nFirst\n" })
     );
 
     textarea = screen.getByLabelText("Markdown block");
@@ -2505,6 +2920,99 @@ describe("MarkdownBlockRuntime", () => {
       "page-1",
       expect.objectContaining({ content: "First\n\nSecond\n" })
     );
+  });
+
+  it.each(["commit", "cancel"])(
+    "keeps an IME candidate on its Page when a cold read finishes (%s)",
+    async (outcome) => {
+      const previous = useFileStore.getState();
+      const read = deferred<unknown>();
+      const next: FileItem = {
+        ...file,
+        id: "page-2",
+        name: "Next.md",
+        content: "",
+        documentType: "markdown",
+        storageHandle: { mode: "disk", id: "page-2", kind: "document", relPath: "Next.md" },
+      };
+      const invoke = vi.fn(() => read.promise);
+      vi.stubGlobal("__DOXMIND_DESKTOP__", {
+        platform: "macos",
+        invoke,
+        listen: () => () => {},
+        getPathForFile: () => null,
+      });
+      useFileStore.setState({
+        openTarget: "folder",
+        rootPath: "/work",
+        files: [file, next],
+        currentFileId: file.id,
+        loadedContentIds: new Set([file.id]),
+      });
+      function CurrentPage() {
+        const current = useFileStore((s) => s.files.find((item) => item.id === s.currentFileId));
+        return <MarkdownBlockRuntime file={current!} />;
+      }
+      const { unmount } = render(<CurrentPage />);
+      try {
+        fireEvent.click(screen.getByText("Hello"));
+        const field = screen.getByLabelText("Markdown block");
+        const switching = previous.requestCurrentFile(next.id);
+        fireEvent.compositionStart(field);
+        fireEvent.compositionUpdate(field, { data: "n" });
+        fireEvent.change(field, { target: { value: "Helloni" } });
+        await act(async () => {
+          read.resolve({ markdown: "Next\n", meta: { id: next.id } });
+          const switched = await switching;
+          expect(invoke).toHaveBeenCalledWith("doc_read", { root: "/work", path: "Next.md" });
+          expect(switched).toBe(false);
+        });
+        expect(field).toHaveValue("Helloni");
+        expect(useFileStore.getState().currentFileId).toBe(file.id);
+        await expect(useEditorRefStore.getState().saveAllEditors()).resolves.toBe(false);
+        expect(updateFile).not.toHaveBeenCalled();
+        if (outcome === "cancel") fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+        const settled = outcome === "commit" ? "Hello你" : "Hello";
+        fireEvent.compositionEnd(field, { target: { value: settled } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+          await expect(previous.requestCurrentFile(next.id)).resolves.toBe(true);
+        });
+        if (outcome === "commit") {
+          expect(updateFile).toHaveBeenCalledWith(file.id, { content: "Hello你\n" });
+        } else {
+          expect(updateFile).not.toHaveBeenCalled();
+        }
+        fireEvent.click(screen.getByText("Next"));
+        fireEvent.change(screen.getByLabelText("Markdown block"), { target: { value: "Next!" } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        expect(updateFile).toHaveBeenLastCalledWith(next.id, { content: "Next!\n" });
+      } finally {
+        unmount();
+        useFileStore.setState(previous);
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it("drops an explicitly discarded candidate before reusing a Block id on another Page", async () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    fireEvent.click(screen.getByText("Hello"));
+    const field = screen.getByLabelText("Markdown block");
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "Helloni" } });
+    useEditorRefStore.getState().discardPendingChanges?.();
+    rerender(<MarkdownBlockRuntime file={{ ...file, id: "page-2", content: "Next\n" }} />);
+    fireEvent.click(screen.getByText("Next"));
+    const next = screen.getByLabelText("Markdown block");
+    expect(next).toHaveValue("Next");
+    fireEvent.change(next, { target: { value: "Next!" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(updateFile).toHaveBeenCalledExactlyOnceWith("page-2", { content: "Next!\n" });
   });
 
   it("autosaves one settled value after an IME composition", async () => {
@@ -2601,6 +3109,141 @@ describe("MarkdownBlockRuntime", () => {
     expect(screen.getByLabelText("Markdown block")).toHaveValue("Edited");
   });
 
+  describe("writing across history", () => {
+    const field = () => screen.getByLabelText<HTMLTextAreaElement>("Markdown block");
+    const undo = () => fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+    const redo = () =>
+      fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true, shiftKey: true });
+    const expectCaret = (before: string, after: string) => {
+      const editor = field();
+      expect(editor).toHaveFocus();
+      expect(editor).toHaveValue(before + after);
+      expect([editor.selectionStart, editor.selectionEnd]).toEqual([before.length, before.length]);
+    };
+
+    it("restores both sides of a split and the endpoints of the following typing run", async () => {
+      const content = "今日\r\n春风🌱正好\r\n \t\r\n尾声\r\n";
+      render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+      fireEvent.click(screen.getByText(/春风/));
+      const left = "今日\n春风🌱";
+      field().setSelectionRange(left.length, left.length);
+      fireEvent.keyDown(field(), { key: "Enter" });
+      expectCaret("", "正好");
+      for (const word of ["天", "天气"]) {
+        fireEvent.change(field(), {
+          target: { value: word + "正好", selectionStart: word.length, selectionEnd: word.length },
+        });
+      }
+      undo();
+      expectCaret("", "正好");
+      undo();
+      expectCaret(left, "正好");
+      redo();
+      expectCaret("", "正好");
+      redo();
+      expectCaret("天气", "正好");
+      await act(async () => {
+        await useEditorRefStore.getState().requestSave?.();
+      });
+      expect(updateFile).toHaveBeenLastCalledWith(file.id, {
+        content: "今日\r\n春风🌱\r\n\r\n天气正好\r\n \t\r\n尾声\r\n",
+      });
+    });
+
+    it("tracks the IME caret when the inserted character repeats the split paragraph's first character", () => {
+      render(<MarkdownBlockRuntime file={{ ...file, content: "春天晴" }} />);
+      fireEvent.click(screen.getByText("春天晴"));
+      field().setSelectionRange(1, 1);
+      fireEvent.keyDown(field(), { key: "Enter" });
+      fireEvent.compositionStart(field());
+      fireEvent.change(field(), { target: { value: "tian天晴" } });
+      fireEvent.change(field(), { target: { value: "天天晴" } });
+      field().setSelectionRange(1, 1);
+      fireEvent.compositionEnd(field(), { data: "天" });
+      expectCaret("天", "天晴");
+      undo();
+      expectCaret("", "天晴");
+      redo();
+      expectCaret("天", "天晴");
+    });
+
+    it("restores a backward selection replaced by Enter, even after an extra undo", () => {
+      render(<MarkdownBlockRuntime file={{ ...file, content: "## 春风🌱正好" }} />);
+      fireEvent.click(screen.getByText("春风🌱正好"));
+      field().setSelectionRange(2, 4, "backward");
+      fireEvent.keyDown(field(), { key: "Enter" });
+      expectCaret("", "正好");
+      undo();
+      undo();
+      const editor = field();
+      expect(editor).toHaveValue("春风🌱正好");
+      expect([editor.selectionStart, editor.selectionEnd, editor.selectionDirection]).toEqual([
+        2,
+        4,
+        "backward",
+      ]);
+      redo();
+      expectCaret("", "正好");
+    });
+
+    it.each(["Backspace", "Delete"])("restores the original side of a %s join", (key) => {
+      const content = "前文\n\n春风🌱\n\n正好\n\n后记";
+      render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+      const backward = key === "Backspace";
+      fireEvent.click(screen.getByText(backward ? "正好" : "春风🌱"));
+      const at = backward ? 0 : "春风🌱".length;
+      field().setSelectionRange(at, at);
+      fireEvent.keyDown(field(), { key });
+      expectCaret("春风🌱", "正好");
+      undo();
+      if (backward) expectCaret("", "正好");
+      else expectCaret("春风🌱", "");
+      redo();
+      expectCaret("春风🌱", "正好");
+    });
+
+    it.each([
+      ["**春风🌱**正好", "春风🌱", "春风🌱".length, "**春风🌱**\n\n正好"],
+      ["春风🌱**正好**", "正好", 0, "春风🌱\n\n**正好**"],
+    ] as const)(
+      "keeps both delimiters together when splitting %s",
+      async (content, bold, at, split) => {
+        render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+        fireEvent.click(screen.getByText(/春风/));
+        setCollapsedDomSelection(field().querySelector("strong")!.firstChild!, at);
+        fireEvent.keyDown(field(), { key: "Enter" });
+        await act(async () => {
+          await useEditorRefStore.getState().requestSave?.();
+        });
+        expect(updateFile).toHaveBeenLastCalledWith(file.id, { content: split });
+        undo();
+        expect(field().querySelector("strong")).toHaveTextContent(bold);
+        redo();
+        expect(document.activeElement).toBe(field());
+      }
+    );
+
+    it("continues a joined plain paragraph outside the preceding bold text after redo", async () => {
+      const content = "**春风🌱**\n\n正好";
+      render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+      fireEvent.click(screen.getByText("正好"));
+      field().setSelectionRange(0, 0);
+      fireEvent.keyDown(field(), { key: "Backspace" });
+      undo();
+      redo();
+      const selection = window.getSelection()!;
+      const node = selection.focusNode as Text;
+      const at = selection.focusOffset;
+      node.insertData(at, "呀");
+      setCollapsedDomSelection(node, at + 1);
+      fireEvent.input(field());
+      await act(async () => {
+        await useEditorRefStore.getState().requestSave?.();
+      });
+      expect(updateFile).toHaveBeenLastCalledWith(file.id, { content: "**春风🌱**呀正好" });
+    });
+  });
+
   it("keeps an editable active block when undo removes the selected block", () => {
     render(<MarkdownBlockRuntime file={file} />);
     fireEvent.click(screen.getByText("Hello"));
@@ -2670,19 +3313,47 @@ describe("MarkdownBlockRuntime", () => {
     expect(endTarget).not.toBeNull();
     if (!endTarget) return;
 
+    fireEvent.pointerDown(grips[0]);
+    grips[0].focus();
     fireEvent.dragStart(grips[0], { dataTransfer: transfer });
     expect(transfer.types).toContain("application/x-doxmind-markdown-block");
     expect(fireEvent.dragOver(endTarget, { dataTransfer: transfer })).toBe(false);
     expect(endTarget).toHaveAttribute("data-drop-active", "true");
     expect(fireEvent.drop(endTarget, { dataTransfer: transfer })).toBe(false);
+    fireEvent.dragEnd(grips[0], { dataTransfer: transfer });
+    expect(rows[0]).toHaveFocus();
 
     await act(async () => {
       await useEditorRefStore.getState().requestSave?.();
     });
     expect(updateFile).toHaveBeenCalledWith(
       "page-1",
-      expect.objectContaining({ content: "Second\n\nFirst\n\n" })
+      expect.objectContaining({ content: "Second\n\nFirst\n" })
     );
+  });
+
+  it("keeps Delete on the dragged paragraph after a refused drop into a nested list", () => {
+    const content = "- alpha\n- beta\n  - beta one\n  - beta two\n- gamma\n\nTail paragraph\n";
+    const { container } = render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+    const rows = container.querySelectorAll<HTMLElement>("[data-native-block-row]");
+    const handle = screen.getAllByRole("button", { name: "Block actions" })[5];
+    const transfer = dragTransfer();
+    stackRowRects(rows);
+
+    fireEvent.pointerDown(handle);
+    expect(rows[5]).toHaveFocus();
+    handle.focus();
+    fireEvent.dragStart(handle, { dataTransfer: transfer });
+    fireDragAt(rows[3], "dragOver", transfer, 220);
+    expect(rows[3]).toHaveAttribute("data-drop-before", "true");
+    fireDragAt(rows[3], "drop", transfer, 220);
+    fireEvent.dragEnd(handle, { dataTransfer: transfer });
+
+    expect(container.querySelector('[data-block-selected="true"]')).toBe(rows[5]);
+    expect(rows[5]).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "Delete" });
+    expect(screen.getByText("alpha")).toBeInTheDocument();
+    expect(screen.queryByText("Tail paragraph")).not.toBeInTheDocument();
   });
 
   it("drags a contiguous Block selection as one atomic group with a precise drop guide", async () => {
@@ -3055,7 +3726,7 @@ describe("MarkdownBlockRuntime", () => {
     });
     expect(updateFile).toHaveBeenLastCalledWith(
       "page-1",
-      expect.objectContaining({ content: "Paragraph\n\n- Parent\n  - Child\n\n" })
+      expect.objectContaining({ content: "Paragraph\n\n- Parent\n  - Child\n" })
     );
   });
 
@@ -3088,6 +3759,76 @@ describe("MarkdownBlockRuntime", () => {
       [...container.querySelectorAll("[data-native-block-row]")].map((row) => row.textContent)
     ).toEqual([expect.stringContaining("First"), expect.stringContaining("Second")]);
   });
+  it("limits row preparation and accessible label reads to the edited paragraph in a long Page", () => {
+    const lines = Array.from(
+      { length: 200 },
+      (_, index) => `这是第 ${index + 1} 段，记录今天的工作。`
+    );
+    const content = lines.join("\r\n\r\n") + "\r\n";
+    const commits = vi.fn();
+    const { container } = render(
+      <Profiler id="long-page" onRender={commits}>
+        <MarkdownBlockRuntime file={{ ...file, content }} />
+      </Profiler>
+    );
+    fireEvent.click(screen.getByText(lines[80]));
+    const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+    const host = container.querySelector<HTMLElement>("[data-native-markdown-document]")!;
+    const rows = host.querySelectorAll<HTMLElement>("[data-native-block-row]");
+    expect(rows).toHaveLength(lines.length);
+    expect(rows[80]).toHaveAttribute("aria-label", "Text, block 81 of 200");
+
+    const before = blockSource.countMarkdownWords(content);
+    expect(screen.getByText(`${before} words`)).toBeVisible();
+    const count = vi.spyOn(blockSource, "countMarkdownWords");
+    const folds = vi.spyOn(blockSource, "isMarkdownFoldable");
+    const scan = vi.spyOn(host, "querySelectorAll");
+    const outline = vi.fn();
+    const stop = usePageSessionStore.subscribe(outline);
+    commits.mockClear();
+    projectedBlockSources.length = 0;
+    try {
+      fireEvent.change(field, { target: { value: lines[80] + "中" } });
+      expect(screen.getByText(`${before + 1} words`)).toBeVisible();
+      expect.soft(count.mock.calls.map(([raw]) => raw.length)).toEqual([field.value.length + 4]);
+      expect.soft(outline).not.toHaveBeenCalled();
+      expect.soft(commits).toHaveBeenCalledTimes(1);
+      expect(field).toHaveFocus();
+      expect(field.value).toBe(lines[80] + "中");
+      expect(projectedBlockSources.every((source) => source.startsWith(lines[80]))).toBe(true);
+      expect.soft(folds.mock.calls.length).toBeLessThanOrEqual(1);
+      expect
+        .soft(scan.mock.calls.filter(([selector]) => selector.includes("data-native-block-row")))
+        .toHaveLength(0);
+    } finally {
+      stop();
+      count.mockRestore();
+      folds.mockRestore();
+      scan.mockRestore();
+    }
+
+    // A change of kind must still update both the row and its accessible name.
+    fireEvent.change(field, { target: { value: "## 标题" } });
+    expect(rows[80]).toHaveAttribute("aria-label", "Heading 2, block 81 of 200");
+    expect(field).toHaveValue("标题");
+  }, 30000);
+
+  it("keeps the whole Page word count through folding, edits and undo", async () => {
+    const content = "# Plan\n\n第一段😀\n\n## One-two\n\nI’m here 123";
+    render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+    expect(screen.getByText("8 words")).toBeVisible();
+    await openBlockMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fold section" }));
+    expect(screen.queryByText("第一段😀")).toBeNull();
+    expect(screen.getByText("8 words")).toBeVisible();
+    fireEvent.click(screen.getByText("Plan"));
+    const field = screen.getByLabelText("Markdown block");
+    fireEvent.change(field, { target: { value: "今日计划" } });
+    expect(screen.getByText("11 words")).toBeVisible();
+    act(() => useEditorRefStore.getState().requestUndo?.());
+    expect(screen.getByText("8 words")).toBeVisible();
+  });
+
   it("re-renders only the edited Block when a keystroke lands in a long Page", () => {
     const markdown = `${Array.from({ length: 24 }, (_, index) => `Paragraph ${index + 1}.`).join(
       "\n\n"
@@ -3185,7 +3926,7 @@ describe("MarkdownBlockRuntime", () => {
     }
   });
 
-  it("marks an unresolved wiki link apart and writes the Page it points at when clicked", () => {
+  it("marks an unresolved wiki link apart and writes the Page it points at when clicked", async () => {
     useFileStore.setState({
       updateFile,
       createTransientFile,
@@ -3217,13 +3958,62 @@ describe("MarkdownBlockRuntime", () => {
     expect(unresolved.className).toContain("text-muted-foreground");
     expect(unresolved.className).toContain("decoration-dashed");
 
-    fireEvent.click(unresolved);
+    await act(async () => {
+      fireEvent.click(unresolved);
+    });
 
     // An unresolved link is a Page the author intends to write, so clicking it writes one rather
     // than reporting that it is missing — which was all the click used to do.
     expect(createTransientFile).toHaveBeenCalledWith("Ghost.md");
     expect(useNotificationStore.getState().errors).toEqual([]);
   });
+
+  it("follows the link being edited only on deliberate modified clicks and keystrokes", async () => {
+    const requestCurrentFile = vi.fn(async () => true);
+    const createFile = vi.fn();
+    const note = { ...file, name: "Notes.md", content: "See [[Real|依据]] and [[Missing]].\n" };
+    useFileStore.setState({
+      requestCurrentFile,
+      createFile,
+      files: [note, { ...file, id: "real", name: "Real.md" }],
+    });
+    render(<MarkdownBlockRuntime file={note} />);
+    fireEvent.click(screen.getByText("See", { exact: false }));
+    const surface = screen.getByLabelText("Markdown block");
+    const link = within(surface).getByText("依据");
+    fireEvent.click(link);
+    fireEvent.click(within(surface).getByText("Missing"), { metaKey: true });
+    setCollapsedDomSelection(link.firstChild!, 1);
+    fireEvent.keyDown(surface, { key: "Enter", metaKey: true, isComposing: true });
+    expect(requestCurrentFile).not.toHaveBeenCalled();
+    expect(createFile).not.toHaveBeenCalled();
+    fireEvent.keyDown(surface, { key: "Enter", metaKey: true });
+    expect(requestCurrentFile).toHaveBeenCalledExactlyOnceWith("real");
+    fireEvent.click(link, { ctrlKey: true });
+    expect(requestCurrentFile).toHaveBeenCalledTimes(2);
+    expect(updateFile).not.toHaveBeenCalled();
+  });
+
+  it.each(["Real", "/Real"])(
+    "keeps menus closed at the last visible character of [[%s]]",
+    (label) => {
+      const requestCurrentFile = vi.fn(async () => true);
+      const note = { ...file, name: "Notes.md", content: `See [[${label}]].\n` };
+      useFileStore.setState({
+        requestCurrentFile,
+        files: [note, { ...file, id: "real", name: "Real.md" }],
+      });
+      render(<MarkdownBlockRuntime file={note} />);
+      fireEvent.click(screen.getByText("See", { exact: false }));
+      const surface = screen.getByLabelText("Markdown block");
+      setCollapsedDomSelection(within(surface).getByText(label).firstChild!, label.length);
+      fireEvent.keyUp(surface, { key: "ArrowRight" });
+      expect(screen.queryByRole("listbox")).toBeNull();
+      fireEvent.keyDown(surface, { key: "Enter", metaKey: true });
+      expect(requestCurrentFile).toHaveBeenCalledExactlyOnceWith("real");
+      expect(useEditorStore.getState().isDirty).toBe(false);
+    }
+  );
 
   it("opens a resolvable wiki link without a notification", async () => {
     const requestCurrentFile = vi.fn(async () => true);

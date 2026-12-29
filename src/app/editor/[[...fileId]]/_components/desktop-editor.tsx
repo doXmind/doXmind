@@ -1,6 +1,13 @@
 "use client";
 
-import { type CSSProperties, useEffect } from "react";
+import { type CSSProperties, useEffect, useState } from "react";
+import { useTranslations } from "next-intl";
+import { CommandPalette } from "@/components/ui/command-palette";
+import { QuickSwitcher } from "@/components/ui/quick-switcher";
+import { KeyboardShortcutsModal } from "@/components/ui/keyboard-shortcuts-modal";
+import { PageReferences } from "@/components/editor/page-references";
+import { eventBus } from "@/lib/events";
+import { selectedPageText } from "@/lib/keyboard-focus";
 import { AppShell } from "@/components/layout/app-shell";
 import { FilesSidebar } from "@/components/sidebar/files-sidebar";
 import { DocumentWorkspace } from "@/components/workspace/document-workspace";
@@ -16,10 +23,10 @@ import { usePageSessionStore } from "@/stores/page-session-store";
 import { isMarkdownFile } from "@/lib/document-types";
 import { MINDLINES_WIDTH } from "@/lib/constants";
 import { MarkdownSkeleton } from "@/components/workspace/markdown-skeleton";
-import { AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 
 export function DesktopEditor() {
+  const t = useTranslations("common");
   const currentFileId = useFileStore((s) => s.currentFileId);
   const currentFile = useFileStore((s) =>
     s.currentFileId ? s.files.find((file) => file.id === s.currentFileId) : undefined
@@ -97,6 +104,12 @@ export function DesktopEditor() {
 
   return (
     <AppShell hideHeader>
+      {(hasOpenTarget || currentFile) && (
+        <a href="#main-content" className="skip-to-content">
+          {t("skipToContent")}
+        </a>
+      )}
+      <KeyboardOverlays />
       <div className="desktop-window-shell relative flex h-full flex-col" style={shellStyle}>
         {/* Header floats above the scroll surfaces, but paints an opaque
               backing so editor content never shows through it. Each scroll
@@ -224,6 +237,50 @@ export function DesktopEditor() {
   );
 }
 
+// Ship keyboard surfaces with the editor. Loading them on first keydown leaves the
+// next character in the Page while the chunk loads. Focus mode hides the header,
+// so its reference dialog must live here too.
+function KeyboardOverlays() {
+  const shortcuts = useLayoutStore((s) => s.isKeyboardShortcutsOpen);
+  const palette = useLayoutStore((s) => s.isCommandPaletteOpen);
+  const [referencePage, setReferencePage] = useState<{ id: string; filter?: string } | null>(null);
+  const currentFileId = useFileStore((s) => s.currentFileId);
+  const rootPath = useFileStore((s) => s.rootPath);
+  useEffect(
+    () =>
+      eventBus.on("page:references", (id) => {
+        setReferencePage({ id, filter: selectedPageText(id) });
+      }),
+    []
+  );
+  useEffect(() => setReferencePage(null), [currentFileId, rootPath]);
+  return (
+    <>
+      <QuickSwitcher />
+      {shortcuts && (
+        <KeyboardShortcutsModal
+          open
+          onClose={() => useLayoutStore.getState().setKeyboardShortcutsOpen(false)}
+        />
+      )}
+      {palette && (
+        <CommandPalette
+          open
+          onClose={() => useLayoutStore.getState().setCommandPaletteOpen(false)}
+        />
+      )}
+      {referencePage && currentFileId === referencePage.id && rootPath && (
+        <PageReferences
+          root={rootPath}
+          pageId={referencePage.id}
+          initialFilter={referencePage.filter}
+          onClose={() => setReferencePage(null)}
+        />
+      )}
+    </>
+  );
+}
+
 /** The editor column: the Page, its loading skeleton, or the empty-workspace surface. */
 function EditorPane({
   file,
@@ -244,34 +301,13 @@ function EditorPane({
     <div className="relative flex h-full min-w-0 flex-col overflow-hidden">
       <ErrorBoundary>
         {file ? (
-          // Crossfade between the loading skeleton and the editor so a first open / file switch
-          // fades instead of snapping. `mode="wait"` keeps a single element in flow (no layout
-          // doubling); `initial={false}` skips animating the very first mount.
-          <AnimatePresence mode="wait" initial={false}>
-            {isLoaded ? (
-              <motion.div
-                key="document"
-                className="h-full"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-              >
-                <DocumentWorkspace file={file} reservedRightInset={reservedRightInset} />
-              </motion.div>
-            ) : (
-              <motion.div
-                key="skeleton"
-                className="h-full"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-              >
-                <MarkdownSkeleton file={{ name: file.name, outline: file.outline }} />
-              </motion.div>
-            )}
-          </AnimatePresence>
+          // The outgoing editor must stop accepting input as soon as the tab changes.
+          // Only the placeholder fades in. A ready Page never waits on its exit.
+          isLoaded ? (
+            <DocumentWorkspace file={file} reservedRightInset={reservedRightInset} />
+          ) : (
+            <MarkdownSkeleton file={{ name: file.name, outline: file.outline }} />
+          )
         ) : !isSynced && pendingFileId ? (
           <MarkdownSkeleton />
         ) : openTarget === "folder" ? (

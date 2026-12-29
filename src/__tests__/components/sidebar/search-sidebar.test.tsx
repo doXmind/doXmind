@@ -1,6 +1,6 @@
 import * as React from "react";
 import { NextIntlClientProvider } from "next-intl";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -67,6 +67,56 @@ describe("SearchSidebar", () => {
     await new Promise((resolve) => setTimeout(resolve, 400));
 
     expect(searchMarkdown).not.toHaveBeenCalled();
+  });
+
+  it("searches one character on Enter, except when confirming IME input", async () => {
+    searchMarkdown.mockResolvedValue({ results: [] });
+    const user = userEvent.setup();
+    render(withIntl(<SearchSidebar />));
+    const input = screen.getByLabelText("Search");
+    await user.type(input, "税");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(searchMarkdown).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText(en.common.noResults)).toBeInTheDocument();
+    expect(searchMarkdown).toHaveBeenCalledWith({}, "税", expect.anything());
+  });
+
+  it("distinguishes a failed search from an empty search and allows retry", async () => {
+    searchMarkdown.mockRejectedValueOnce(new Error("read failed")).mockResolvedValue(threeHits);
+    const user = userEvent.setup();
+    render(withIntl(<SearchSidebar />));
+    await user.type(screen.getByLabelText("Search"), "needle");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Search failed");
+    expect(screen.queryByText(en.common.noResults)).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("3 results in 2 Pages")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows skipped files, result limits and clipped previews", async () => {
+    searchMarkdown.mockResolvedValue({
+      results: [{ ...threeHits.results[0], matchCount: 5 }],
+      skippedPaths: ["00.md"],
+      truncated: true,
+    });
+    const user = userEvent.setup();
+    render(withIntl(<SearchSidebar />));
+    await user.type(screen.getByLabelText("Search"), "needle");
+    expect(await screen.findByText("1 file could not be read.")).toBeInTheDocument();
+    expect(screen.getByText("00.md")).toBeInTheDocument();
+    expect(screen.getByText(/Showing the first 1 matching Page/)).toBeInTheDocument();
+    expect(screen.getByText("Showing 2 of 5 hits")).toBeInTheDocument();
+  });
+
+  it("does not claim there were no matches when unreadable Pages were skipped", async () => {
+    searchMarkdown.mockResolvedValue({ results: [], skippedPaths: ["00.md"] });
+    const user = userEvent.setup();
+    render(withIntl(<SearchSidebar />));
+    await user.type(screen.getByLabelText("Search"), "needle");
+    expect(await screen.findByText("1 file could not be read.")).toBeInTheDocument();
+    expect(screen.queryByText(en.common.noResults)).toBeNull();
   });
 
   it("groups every hit under its Page, with per-Page and total counts", async () => {

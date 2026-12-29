@@ -4,9 +4,11 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { notify } from "@/lib/notifications";
 import { isMarkdownFile } from "@/lib/document-types";
+import { openSettings } from "@/lib/workspace-switch";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
 import { createPageForContext } from "@/lib/new-page";
 import { useFileStore } from "@/stores/file-store";
+import { useRecentPages } from "@/stores/recent-pages";
 import { useLayoutStore } from "@/stores/layout-store";
 import { pickNativeFile, pickNativeFolder } from "@/lib/native-dialog";
 import { openNewWindow, openWindowForTarget, syncRecentsToDock } from "@/lib/window";
@@ -40,7 +42,7 @@ export function NativeMenuListener() {
     const createUntitled = async () => {
       try {
         const id = await createPageForContext(useFileStore.getState());
-        await navigateToEditorFile(id);
+        if (id) await navigateToEditorFile(id);
       } catch (error) {
         log.error("create Page failed", error);
         notify.error("Could not create Page");
@@ -97,6 +99,7 @@ export function NativeMenuListener() {
     };
 
     const clearRecents = () => {
+      useRecentPages.getState().clear();
       useFileStore.setState({ recents: [] });
       void syncRecentsToDock([]);
     };
@@ -156,7 +159,7 @@ export function NativeMenuListener() {
         { name: "menu://new-window", fn: () => openNewWindow() },
         { name: "menu://open-file", fn: () => openFilePicker() },
         { name: "menu://open-folder", fn: () => openFolderPicker() },
-        { name: "menu://settings", fn: () => router.push("/settings") },
+        { name: "menu://settings", fn: () => openSettings(router) },
         { name: "menu://save", fn: saveCurrentPage },
         { name: "menu://undo", fn: undoCurrentPage },
         { name: "menu://redo", fn: redoCurrentPage },
@@ -182,7 +185,7 @@ export function NativeMenuListener() {
         { name: "menu://clear-recents", fn: clearRecents },
         // Tray surface
         { name: "tray://new-file", fn: () => createUntitled() },
-        { name: "tray://settings", fn: () => router.push("/settings") },
+        { name: "tray://settings", fn: () => openSettings(router) },
         { name: "tray://open-file", fn: () => openFilePicker() },
         { name: "tray://open-folder", fn: () => openFolderPicker() },
       ];

@@ -1,5 +1,7 @@
 "use client";
 
+import { ChevronRight } from "@/components/icons";
+
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
@@ -46,7 +48,7 @@ export const MENU_PANEL_CLASS =
 // rows that carry two lines or a swatch (the workspace switcher's recents, the
 // settings theme picker) still grow instead of clipping.
 export const MENU_ROW_CLASS =
-  "relative flex min-h-7 w-full cursor-pointer select-none items-center rounded-md px-2 text-sm outline-none transition-colors duration-[20ms] ease-in";
+  "relative flex min-h-7 w-full cursor-pointer select-none items-center rounded-md px-2 text-sm outline-none transition-colors duration-[20ms] ease-out";
 export const MENU_ICON_CLASS = "h-4 w-4";
 
 interface DropdownMenuProps {
@@ -70,6 +72,7 @@ interface DropdownMenuContentProps extends React.HTMLAttributes<HTMLDivElement> 
 
 interface DropdownMenuItemProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   inset?: boolean;
+  closeOnSelect?: boolean;
 }
 
 const DropdownMenuContext = React.createContext<{
@@ -320,6 +323,39 @@ export function DropdownMenuTrigger({ children, asChild }: DropdownMenuTriggerPr
   );
 }
 
+const MENU_MARGIN = 8;
+
+function placeMenu(panel: HTMLElement, x: number, y: number, origin: string) {
+  const clamp = (value: number, limit: number) =>
+    Math.max(MENU_MARGIN, Math.min(value, limit - MENU_MARGIN));
+  const left = clamp(x, window.innerWidth - panel.offsetWidth);
+  const top = clamp(y, window.innerHeight - panel.offsetHeight);
+  panel.style.left = left + "px";
+  panel.style.top = top + "px";
+  panel.style.transformOrigin = origin;
+}
+
+// Position the portal before its first paint. A filter can resize the panel
+// without moving focus, and arrowing through rows needn't force a layout.
+function trackMenu(panel: HTMLElement, trigger: HTMLElement | null, place: () => void) {
+  place();
+  const observer = new ResizeObserver(place);
+  observer.observe(panel);
+  if (trigger) observer.observe(trigger);
+  const parent = trigger?.closest("[data-dropdown-portal]");
+  if (parent) observer.observe(parent);
+  const onScroll = (event: Event) => {
+    if (trigger && event.target instanceof Node && event.target.contains(trigger)) place();
+  };
+  window.addEventListener("resize", place);
+  document.addEventListener("scroll", onScroll, true);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("resize", place);
+    document.removeEventListener("scroll", onScroll, true);
+  };
+}
+
 export function DropdownMenuContent({
   children,
   className,
@@ -340,85 +376,37 @@ export function DropdownMenuContent({
     hasOpenSubRef,
   } = React.useContext(DropdownMenuContext);
   const contentRef = React.useRef<HTMLDivElement>(null);
-  const [pos, setPos] = React.useState<{
-    top: number | "auto";
-    bottom: number | "auto";
-    left: number;
-  } | null>(null);
-
-  // Calculate position from anchor point (right-click) or trigger element.
-  // Initial pass uses the requested `side`; a second useLayoutEffect below
-  // measures the actual content and flips to the opposite side when the
-  // content would clip outside the viewport.
-  React.useEffect(() => {
-    if (!open) return;
-
-    if (anchorPoint) {
-      setPos({ top: anchorPoint.y, bottom: "auto", left: anchorPoint.x });
-      return;
-    }
-
-    if (!triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-    let left: number;
-    if (align === "end") {
-      left = rect.right;
-    } else if (align === "start") {
-      left = rect.left;
-    } else {
-      left = rect.left + rect.width / 2;
-    }
-    if (side === "top") {
-      const bottomFromViewport = window.innerHeight - rect.top + sideOffset;
-      setPos({ top: "auto", bottom: bottomFromViewport, left });
-    } else {
-      setPos({ top: rect.bottom + sideOffset, bottom: "auto", left });
-    }
-  }, [open, triggerRef, anchorPoint, align, side, sideOffset]);
-
-  // Auto-flip and fit: measure the panel's actual height, flip to the opposite side if the
-  // requested one would overflow the viewport, and keep the box inside the viewport when neither
-  // side can hold it. Runs as a layout effect so the corrected position is applied before paint —
-  // no visible flicker from the initial placement. Skipped for anchor-point (right-click) menus
-  // where the caller has already chosen y.
-  //
-  // No dependency list: a menu can change height while it is open, and the height is only knowable
-  // after the commit that changed it. The block gutter's "Turn into" grows this panel from 270.5px
-  // to 396.0px in a single frame, and a placement measured once at open left 18 of 38 openings at
-  // 1440x520 (5 of 40 at 1440x900) with 1-5 rows past the viewport edge — unreachable by pointer,
-  // and unscrollable, because the panel's own max-height (448px) was never what clipped them. The
-  // pass costs one forced layout per commit of an open menu and derives the placement from the
-  // trigger each time rather than nudging the last one, so the panel returns to the trigger when
-  // the content shrinks back.
+  const composing = React.useRef<EventTarget | null>(null);
   React.useLayoutEffect(() => {
-    if (!open || !pos || anchorPoint) return;
-    if (!contentRef.current || !triggerRef.current) return;
-
-    const triggerRect = triggerRef.current.getBoundingClientRect();
-    const contentH = contentRef.current.offsetHeight;
-    const viewportH = window.innerHeight;
-    const margin = 8; // breathing room from viewport edge
-
-    const belowTop = triggerRect.bottom + sideOffset;
-    const aboveTop = triggerRect.top - sideOffset - contentH;
-    const fitsBelow = belowTop + contentH + margin <= viewportH;
-    const fitsAbove = aboveTop - margin >= 0;
-
-    // Only flip if the opposite side actually has more room — otherwise we'd just clip on the
-    // other end.
-    let top = side === "top" ? aboveTop : belowTop;
-    if (side !== "top" && !fitsBelow) {
-      if (fitsAbove || triggerRect.top > viewportH - triggerRect.bottom) top = aboveTop;
-    } else if (side === "top" && !fitsAbove) {
-      if (fitsBelow || viewportH - triggerRect.bottom > triggerRect.top) top = belowTop;
+    const panel = contentRef.current;
+    if (!open || !panel) return;
+    if (anchorPoint) {
+      return trackMenu(panel, null, () =>
+        placeMenu(panel, anchorPoint.x, anchorPoint.y, "left top")
+      );
     }
-    top = Math.min(Math.max(top, margin), Math.max(margin, viewportH - contentH - margin));
+    const trigger = triggerRef.current;
+    if (!trigger) return;
 
-    const currentTop =
-      typeof pos.top === "number" ? pos.top : viewportH - (pos.bottom as number) - contentH;
-    if (Math.abs(currentTop - top) < 0.5) return;
-    setPos({ top, bottom: "auto", left: pos.left });
-  });
+    return trackMenu(panel, trigger, () => {
+      const rect = trigger.getBoundingClientRect();
+      const width = panel.offsetWidth;
+      const height = panel.offsetHeight;
+      const above = rect.top - sideOffset - MENU_MARGIN;
+      const below = window.innerHeight - rect.bottom - sideOffset - MENU_MARGIN;
+      const up =
+        side === "top" ? above >= height || above >= below : below < height && above > below;
+      const top = up ? rect.top - sideOffset - height : rect.bottom + sideOffset;
+      const left =
+        align === "end"
+          ? rect.right - width
+          : align === "start"
+            ? rect.left
+            : rect.left + (rect.width - width) / 2;
+      const origin = align === "end" ? "right" : align === "start" ? "left" : "center";
+      placeMenu(panel, left, top, origin + (up ? " bottom" : " top"));
+    });
+  }, [open, triggerRef, anchorPoint, align, side, sideOffset]);
 
   // Answer the pointer that was already inside the panel when the 100ms hover gate lifted. The
   // gate is deliberate (see `hoverReady`), but nothing armed the row underneath once it opened:
@@ -489,7 +477,7 @@ export function DropdownMenuContent({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [open, hasOpenSubRef, setOpen]);
 
-  if (!open || !pos) return null;
+  if (!open) return null;
 
   return createPortal(
     <div
@@ -497,25 +485,29 @@ export function DropdownMenuContent({
       role="menu"
       aria-orientation="vertical"
       data-dropdown-portal=""
+      onCompositionStartCapture={(e) => {
+        composing.current = e.target;
+      }}
+      onCompositionEndCapture={() => {
+        composing.current = null;
+      }}
+      onBlurCapture={() => {
+        composing.current = null;
+      }}
+      onKeyDownCapture={(e) => {
+        // Leave candidate navigation to the IME before a filter's Enter handler
+        // or the menu's document listener can act on the same keystroke.
+        if (composing.current === e.target || e.nativeEvent.isComposing || e.keyCode === 229)
+          e.stopPropagation();
+      }}
       onMouseDown={(e) => e.preventDefault()}
       className={cn(
-        "fixed z-50 min-w-[8rem] overflow-hidden",
+        "fixed z-50 w-max min-w-[8rem] max-w-[calc(100vw-1rem)] overflow-hidden",
         MENU_PANEL_CLASS,
-        "animate-in fade-in-0 zoom-in-95",
+        "pointer-surface",
         "max-h-[65vh] overflow-y-auto",
         className
       )}
-      style={{
-        ...(pos.top !== "auto" ? { top: pos.top } : {}),
-        ...(pos.bottom !== "auto" ? { bottom: pos.bottom } : {}),
-        ...(anchorPoint
-          ? { left: pos.left }
-          : align === "end"
-            ? { right: window.innerWidth - pos.left }
-            : align === "start"
-              ? { left: pos.left }
-              : { left: pos.left, transform: "translateX(-50%)" }),
-      }}
       {...props}
     >
       {children}
@@ -529,6 +521,7 @@ export function DropdownMenuItem({
   className,
   inset,
   disabled,
+  closeOnSelect = true,
   onClick,
   ...props
 }: DropdownMenuItemProps) {
@@ -554,7 +547,7 @@ export function DropdownMenuItem({
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (disabled) return;
     onClick?.(e);
-    setOpen(false);
+    if (closeOnSelect) setOpen(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -562,7 +555,7 @@ export function DropdownMenuItem({
       e.preventDefault();
       if (!disabled) {
         onClick?.(e as unknown as React.MouseEvent<HTMLButtonElement>);
-        setOpen(false);
+        if (closeOnSelect) setOpen(false);
       }
     }
   };
@@ -848,15 +841,7 @@ export function DropdownMenuSubTrigger({
       onMouseLeave={handleMouseLeave}
     >
       {children}
-      <svg
-        className="ml-auto h-4 w-4"
-        fill="none"
-        stroke="currentColor"
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-      >
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-      </svg>
+      <ChevronRight className="ml-auto h-4 w-4" />
     </button>
   );
 }
@@ -877,8 +862,6 @@ export function DropdownMenuSubContent({
   const { open, closeSubToTrigger, triggerRef, cancelClose, startClose } =
     React.useContext(DropdownMenuSubContext);
   const parentCtx = React.useContext(DropdownMenuContext);
-  const [pos, setPos] = React.useState<{ top: number; left: number } | null>(null);
-  const [isPositionReady, setIsPositionReady] = React.useState(false);
 
   // Independent hover state for sub-menu items
   const [subFocusedId, setSubFocusedId] = React.useState<string | null>(null);
@@ -900,13 +883,6 @@ export function DropdownMenuSubContent({
   // Reset focused item when sub-menu closes
   React.useEffect(() => {
     if (!open) setSubFocusedId(null);
-  }, [open]);
-
-  // Hide submenu until final position is calculated to avoid side-flip flicker
-  React.useEffect(() => {
-    if (open) {
-      setIsPositionReady(false);
-    }
   }, [open]);
 
   const subCtxValue = React.useMemo(
@@ -940,76 +916,27 @@ export function DropdownMenuSubContent({
 
   const contentRef = React.useRef<HTMLDivElement>(null);
 
-  // Calculate position from trigger element, then adjust after render
-  React.useEffect(() => {
-    if (!open || !triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-
-    // Find the parent dropdown portal to position relative to it
-    const parentPortal = triggerRef.current.closest?.("[data-dropdown-portal]");
-    const parentRect = parentPortal?.getBoundingClientRect();
-
-    let left: number;
-    const top = rect.top;
-
-    if (parentRect) {
-      left = side === "right" ? parentRect.right + 4 : parentRect.left - 4;
-    } else {
-      left = side === "left" ? rect.left - 4 : rect.right + 4;
-    }
-
-    setPos({ top, left });
+  React.useLayoutEffect(() => {
+    const panel = contentRef.current;
+    const trigger = triggerRef.current;
+    if (!open || !panel || !trigger) return;
+    const parent = trigger.closest("[data-dropdown-portal]");
+    return trackMenu(panel, trigger, () => {
+      const row = trigger.getBoundingClientRect();
+      const rect = parent?.getBoundingClientRect() ?? row;
+      const width = panel.offsetWidth;
+      const left = rect.left - 4 - MENU_MARGIN;
+      const right = window.innerWidth - rect.right - 4 - MENU_MARGIN;
+      const preferLeft = side === "left" || (side === "auto" && !!parent);
+      const useLeft = preferLeft ? left >= width || left >= right : right < width && left > right;
+      placeMenu(
+        panel,
+        useLeft ? rect.left - width - 4 : rect.right + 4,
+        row.top,
+        useLeft ? "right top" : "left top"
+      );
+    });
   }, [open, triggerRef, side]);
-
-  // Adjust position after render using actual dimensions
-  React.useEffect(() => {
-    if (!pos || !contentRef.current || !triggerRef.current) return;
-    const el = contentRef.current;
-    const elRect = el.getBoundingClientRect();
-    const triggerRect = triggerRef.current.getBoundingClientRect();
-    const parentPortal = triggerRef.current.closest?.("[data-dropdown-portal]");
-    const parentRect = parentPortal?.getBoundingClientRect();
-
-    let left = pos.left;
-    let top = pos.top;
-
-    if (parentRect) {
-      if (side === "right") {
-        left = parentRect.right + 4;
-      } else if (side === "left") {
-        left = parentRect.left - elRect.width - 4;
-      } else {
-        // Auto mode: prefer left, fallback to right when needed
-        left = parentRect.left - elRect.width - 4;
-        if (left < 8) {
-          left = parentRect.right + 4;
-        }
-      }
-    } else {
-      if (side === "left") {
-        left = triggerRect.left - elRect.width - 4;
-      } else if (side === "right") {
-        left = triggerRect.right + 4;
-      } else {
-        // Auto mode: prefer right, fallback to left when needed
-        if (left + elRect.width > window.innerWidth - 8) {
-          left = triggerRect.left - elRect.width - 4;
-        }
-      }
-    }
-
-    // Vertical: if overflows bottom, shift up
-    if (top + elRect.height > window.innerHeight - 8) {
-      top = Math.max(8, window.innerHeight - elRect.height - 8);
-    }
-
-    if (top !== pos.top || left !== pos.left) {
-      setPos({ top, left });
-      return;
-    }
-
-    setIsPositionReady(true);
-  }, [pos, triggerRef, side]);
 
   // This panel's own rows. The walk cannot come from `DropdownMenuContent`, which is not in the tree
   // here — without it a sub-panel opened with ArrowRight could not be moved through at all.
@@ -1039,7 +966,7 @@ export function DropdownMenuSubContent({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [open, closeSubToTrigger]);
 
-  if (!open || !pos) return null;
+  if (!open) return null;
 
   return createPortal(
     <DropdownMenuContext.Provider value={subCtxValue}>
@@ -1054,13 +981,12 @@ export function DropdownMenuSubContent({
         onMouseEnter={cancelClose}
         onMouseLeave={startClose}
         className={cn(
-          "fixed z-50 min-w-[8rem] overflow-hidden",
+          "fixed z-50 w-max min-w-[8rem] max-w-[calc(100vw-1rem)] overflow-hidden",
           MENU_PANEL_CLASS,
-          "animate-in fade-in-0 zoom-in-95",
+          "pointer-surface",
           "max-h-[65vh] overflow-y-auto",
           className
         )}
-        style={{ top: pos.top, left: pos.left, visibility: isPositionReady ? "visible" : "hidden" }}
       >
         {children}
       </div>

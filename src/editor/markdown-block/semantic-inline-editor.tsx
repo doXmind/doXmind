@@ -1,6 +1,7 @@
 "use client";
 
 import { InlineImageChip } from "@/editor/markdown-block/inline-image-chip";
+import { formatShortcut } from "@/lib/utils";
 import {
   type ClipboardEvent,
   type CompositionEvent,
@@ -46,15 +47,15 @@ export interface SemanticInlineEditorProps {
    */
   readonly searchHighlight?: { anchor: number; head: number };
   /**
-   * The slash command panel this surface drives, when it has one. The panel never takes focus —
+   * The command or Wiki Link panel this surface drives, when it has one. The panel never takes focus —
    * the caret has to stay where the command will be written — so without these the panel is
    * inaudible: a screen reader announces neither that it opened nor which command the arrows are
    * moving over, because nothing on the focused element points at it. Omitted by the surfaces that
    * have no such panel (table cells, container Blocks), which must not claim one.
    */
-  readonly slashListboxId?: string;
-  readonly slashMenuOpen?: boolean;
-  readonly slashActiveOptionId?: string;
+  readonly listboxId?: string;
+  readonly menuOpen?: boolean;
+  readonly activeOptionId?: string;
   readonly onSourceChange: (source: string, selection: SemanticInlineSelection) => void;
   readonly onSelectionChange?: (selection: SemanticInlineSelection, event?: Event) => void;
   readonly onKeyDown?: (
@@ -91,9 +92,9 @@ export function SemanticInlineEditor({
   placeholder,
   autoFocus = false,
   searchHighlight,
-  slashListboxId,
-  slashMenuOpen = false,
-  slashActiveOptionId,
+  listboxId,
+  menuOpen = false,
+  activeOptionId,
   onSourceChange,
   onSelectionChange,
   onKeyDown,
@@ -107,6 +108,7 @@ export function SemanticInlineEditor({
   const composingRef = useRef(false);
   const restoringSelectionRef = useRef(false);
   const pendingSelectionRef = useRef<SemanticInlineSelection | null>(null);
+  const insertionStart = useRef<SemanticInlineSelection | null>(null);
   const [restoreRevision, setRestoreRevision] = useState(0);
   const projection = useMemo(() => projectMarkdownInline(source), [source]);
   const sourceSelection = useMemo(() => {
@@ -202,10 +204,25 @@ export function SemanticInlineEditor({
     editor.replaceChildren(content);
   }, []);
 
+  // Chromium can insert into the preceding <strong> even when the caret was
+  // on the plain-text side. Capture the original side before the DOM changes.
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const beforeInput = (event: InputEvent) => {
+      if (!composingRef.current) {
+        insertionStart.current = event.inputType === "insertText" ? currentSourceSelection() : null;
+      }
+    };
+    editor.addEventListener("beforeinput", beforeInput);
+    return () => editor.removeEventListener("beforeinput", beforeInput);
+  }, [currentSourceSelection]);
+
   const commitCurrentDom = useCallback(() => {
     const editor = editorRef.current;
     if (!editor) return false;
-    const sourceSelectionHint = currentSourceSelection();
+    const sourceSelectionHint = insertionStart.current ?? currentSourceSelection();
+    insertionStart.current = null;
     const visibleText = readHostVisibleText(editor);
     const visibleSelection = readVisibleSelection(editor) ?? {
       anchor: visibleText.length,
@@ -316,9 +333,9 @@ export function SemanticInlineEditor({
       aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Meta+D Control+D Meta+Shift+Backspace Control+Shift+Backspace"
       // Deliberately no `role="combobox"` and no `aria-expanded`: this surface is a real
       // multi-line textbox whose editing behaviour is the point, and the role does not support it.
-      aria-haspopup={slashListboxId ? "listbox" : undefined}
-      aria-controls={slashMenuOpen ? slashListboxId : undefined}
-      aria-activedescendant={slashMenuOpen ? slashActiveOptionId : undefined}
+      aria-haspopup={listboxId ? "listbox" : undefined}
+      aria-controls={menuOpen ? listboxId : undefined}
+      aria-activedescendant={menuOpen ? activeOptionId : undefined}
       data-native-block-editor
       data-native-semantic-editor
       data-placeholder={placeholder}
@@ -353,6 +370,7 @@ export function SemanticInlineEditor({
       }}
       onPaste={handlePaste}
       onCompositionStart={(event) => {
+        insertionStart.current = currentSourceSelection();
         composingRef.current = true;
         onCompositionStart?.(event);
       }}
@@ -462,6 +480,7 @@ function SemanticSegment({
     content = (
       <span
         data-markdown-inline-wiki={segment.wikiTarget}
+        title={segment.wikiTarget + " · " + formatShortcut("Ctrl+Enter")}
         // Underlined, matching the preview. Without it a wiki link lost the underline the instant the
         // paragraph took a caret, and since `text-primary` resolves to the same near-black as body
         // text here, the underline is the entire affordance — the link simply stopped looking like
@@ -566,8 +585,24 @@ function restoreSourceSelection(
     sourceSelection.head,
     sourceSelection.head < sourceSelection.anchor ? "forward" : "backward"
   );
-  const anchorPoint = pointAtVisibleOffset(editor, anchor);
-  const headPoint = pointAtVisibleOffset(editor, head);
+  // The end of a bold run and the start of the following plain text look identical.
+  // Restore the source side as well, or the next character inherits the wrong mark.
+  const point = (visible: number, source: number) =>
+    pointAtVisibleOffset(
+      editor,
+      visible,
+      projection.segments.some(
+        (segment) =>
+          segment.kind === "text" &&
+          segment.visibleFrom === visible &&
+          segment.sourceFrom === source
+      )
+    );
+  const anchorPoint = point(anchor, sourceSelection.anchor);
+  const headPoint =
+    sourceSelection.head === sourceSelection.anchor
+      ? anchorPoint
+      : point(head, sourceSelection.head);
   const domSelection = editor.ownerDocument.defaultView?.getSelection();
   if (!anchorPoint || !headPoint || !domSelection) return;
 
@@ -661,7 +696,8 @@ function visibleOffsetForPoint(root: HTMLElement, target: Node, targetOffset: nu
 
 function pointAtVisibleOffset(
   root: HTMLElement,
-  requestedOffset: number
+  requestedOffset: number,
+  preferNext: boolean
 ): { node: Node; offset: number } | null {
   const targetOffset = Math.min(Math.max(requestedOffset, 0), visibleLength(root));
   let consumed = 0;
@@ -682,7 +718,7 @@ function pointAtVisibleOffset(
     }
     if (node.nodeType === Node.TEXT_NODE) {
       const length = node.nodeValue?.length ?? 0;
-      if (targetOffset <= consumed + length) {
+      if (targetOffset < consumed + length || (!preferNext && targetOffset === consumed + length)) {
         result = {
           node,
           offset: Math.min(Math.max(targetOffset - consumed, 0), length),

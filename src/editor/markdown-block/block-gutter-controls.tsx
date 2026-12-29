@@ -24,8 +24,8 @@ import {
   Search,
   TextQuote,
   Trash2,
-  type LucideIcon,
-} from "lucide-react";
+  type WorkspaceIcon,
+} from "@/components/icons";
 import { type DragEventHandler, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -76,7 +76,7 @@ export const TURN_INTO_OPTIONS: readonly TurnIntoOption[] = [
   { label: "Quote", kind: "blockquote", keywords: "blockquote citation" },
 ];
 
-const HEADING_ICONS: Record<HeadingLevel, LucideIcon> = {
+const HEADING_ICONS: Record<HeadingLevel, WorkspaceIcon> = {
   1: Heading1,
   2: Heading2,
   3: Heading3,

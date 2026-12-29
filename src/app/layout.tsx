@@ -54,8 +54,9 @@ const themeBootstrapScript = `(function(){
     };
 
     var cache = parse(localStorage.getItem('doxmind-theme-cache'));
-    var prefs = parse(localStorage.getItem('doxmind-theme-prefs'));
-    var layout = parse(localStorage.getItem('doxmind-layout'));
+    var desktop = window.__DOXMIND_DESKTOP__ && window.__DOXMIND_DESKTOP__.preferences;
+    var prefs = desktop ? null : parse(localStorage.getItem('doxmind-theme-prefs'));
+    var layout = desktop ? desktop['doxmind-layout'] : parse(localStorage.getItem('doxmind-layout'));
     var state = layout && layout.state ? layout.state : (layout && typeof layout === 'object' ? layout : null);
 
     var stateThemeId = state && typeof state.themeId === 'string' ? state.themeId : null;
@@ -119,9 +120,6 @@ export default function RootLayout({
       <body className={`${inter.variable} font-sans antialiased`} suppressHydrationWarning>
         <ClientIntlProvider>
           <Providers>
-            <a href="#main-content" className="skip-to-content">
-              Skip to content
-            </a>
             {children}
             <InlineErrorBanner />
             <ProgressToast />

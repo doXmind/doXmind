@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   buildKnowledgeIndex,
+  findPageReferences,
   buildKnowledgeSourceCatalog,
   createKnowledgeWikiResolver,
   resolveKnowledgeWikiPage,
@@ -74,6 +75,134 @@ function adapterFixture(
 }
 
 describe("buildKnowledgeIndex", () => {
+  it("locates explicit references in source order and skips code, self links and prose", async () => {
+    const source = pageEntry("source", "Notes/Source.md");
+    const target = pageEntry("target", "Notes/Target.md");
+    const adapter = adapterFixture(
+      [source, target],
+      new Map([
+        [
+          "source",
+          {
+            ...content(
+              source,
+              "Target\r\n\r\n👩🏽‍💻 查阅 [[Target]] 或 [[Target]]\r\n\r\n`[[Target]]`\r\n\r\n[link](Target.md)"
+            ),
+            revision: "r1",
+          },
+        ],
+        ["target", content(target, "[[Target]]")],
+      ])
+    );
+    expect(await findPageReferences(adapter, "target")).toEqual([
+      {
+        id: "source",
+        path: "Notes/Source.md",
+        sourceTarget: "Notes/Source",
+        targetPath: "Notes/Target.md",
+        wikiTarget: "Target",
+        revision: "r1",
+        line: 3,
+        column: "👩🏽‍💻 查阅 ".length,
+        excerpt: "👩🏽‍💻 查阅 [[Target]] 或 [[Target]]",
+        previousLine: "Target",
+      },
+      {
+        id: "source",
+        path: "Notes/Source.md",
+        sourceTarget: "Notes/Source",
+        targetPath: "Notes/Target.md",
+        wikiTarget: null,
+        revision: "r1",
+        line: 7,
+        column: 0,
+        excerpt: "[link](Target.md)",
+      },
+    ]);
+    expect(adapter.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("qualifies return links from the writing Page and omits unsafe or ambiguous targets", async () => {
+    const target = pageEntry("target", "Notes/Target.md");
+    const sources = [
+      "Plan.md",
+      "Notes/Plan.md",
+      "A.md",
+      "A.markdown",
+      "Draft#2.md",
+      "Part|Alias.md",
+    ].map((path) => pageEntry(path, path));
+    const adapter = adapterFixture(
+      [target, ...sources],
+      new Map([
+        ["target", content(target, "")],
+        ...sources.map((entry) => [entry.handle.id, content(entry, "[[Notes/Target]]")] as const),
+      ])
+    );
+    const rows = await findPageReferences(adapter, "target");
+    expect(Object.fromEntries(rows.map(({ path, sourceTarget }) => [path, sourceTarget]))).toEqual({
+      "Plan.md": "/Plan",
+      "Notes/Plan.md": "Notes/Plan",
+      "A.md": null,
+      "A.markdown": null,
+      "Draft#2.md": null,
+      "Part|Alias.md": null,
+    });
+    expect(adapter.list).toHaveBeenCalledOnce();
+    expect(adapter.read).toHaveBeenCalledTimes(7);
+  });
+
+  it("previews nearby prose only in the same section and keeps exact link locations", async () => {
+    const source = pageEntry("source", "Review.md");
+    const target = pageEntry("target", "Target.md");
+    const body = [
+      "# Review",
+      "  ## 立项 ##",
+      "日期 `2026-08-12`",
+      "👩🏽‍💻 [[Target]] 或 [[Target]]",
+      "",
+      "决定先试用",
+      "~~~",
+      "## 假标题",
+      "~~~",
+      "[复盘](Target.md)",
+      "",
+      "回访",
+      "====",
+      "[[Target]]",
+      "理由是用户反馈",
+      "# 另一节",
+      "[[Target]]",
+      "[[Target]]",
+      "<!-- 草稿 -->",
+    ].join("\r\n");
+    const adapter = adapterFixture(
+      [source, target],
+      new Map([
+        ["source", content(source, body)],
+        ["target", content(target, "")],
+      ])
+    );
+    const rows = await findPageReferences(adapter, "target");
+    expect(
+      rows.map(({ line, column, section, previousLine, nextLine }) => [
+        line,
+        column,
+        section,
+        previousLine,
+        nextLine,
+      ])
+    ).toEqual([
+      [4, "👩🏽‍💻 ".length, "立项", "日期 `2026-08-12`", "决定先试用"],
+      [10, 0, "立项", undefined, undefined],
+      [14, 0, "回访", undefined, "理由是用户反馈"],
+      [17, 0, "另一节", undefined, undefined],
+      [18, 0, "另一节", undefined, undefined],
+    ]);
+    expect(adapter.list).toHaveBeenCalledOnce();
+    expect(adapter.read).toHaveBeenCalledTimes(2);
+  });
+
   it("exposes canonical Page bodies through the read-only source index", async () => {
     const source = pageEntry("source", "Notes/Source.md");
     const target = pageEntry("target", "Notes/Target.md");
@@ -94,6 +223,24 @@ describe("buildKnowledgeIndex", () => {
     expect(adapter.list).toHaveBeenCalledOnce();
     expect(adapter.read).toHaveBeenCalledTimes(2);
     expect(Object.keys(index).sort()).toEqual(["catalogPages", "pages", "sourcePages"]);
+  });
+
+  it("ignores section markers inside multiline comments and clips previews on Unicode boundaries", async () => {
+    const source = pageEntry("source", "A.md");
+    const target = pageEntry("target", "B.md");
+    const preview = "中".repeat(99) + "🌱";
+    const body = "# 正文\r说明 <!--\r## 隐藏\r-->\r[[B]]\r" + preview + "后文";
+    const adapter = adapterFixture(
+      [source, target],
+      new Map([
+        ["source", content(source, body)],
+        ["target", content(target, "")],
+      ])
+    );
+    const [row] = await findPageReferences(adapter, "target");
+    expect(row.section).toBe("正文");
+    expect(row.previousLine).toBeUndefined();
+    expect(row.nextLine).toBe(preview + "…");
   });
 
   it("shares deterministic path, title, alias, and ambiguity resolution", () => {

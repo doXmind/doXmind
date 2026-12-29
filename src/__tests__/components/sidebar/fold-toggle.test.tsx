@@ -1,5 +1,6 @@
 import { NextIntlClientProvider } from "next-intl";
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { FilesSidebar } from "@/components/sidebar/files-sidebar";
@@ -74,5 +75,25 @@ describe("the sidebar fold button", () => {
 
     // Something is open, so the one thing left to offer is closing it.
     expect(screen.getByRole("button", { name: "Collapse all" })).toBeInTheDocument();
+  });
+
+  it("exposes folder expansion and the current Page to keyboard users", async () => {
+    const user = userEvent.setup();
+    useFileStore.setState({ currentFileId: null, loadedContentIds: new Set() });
+    renderSidebar();
+    const folder = screen.getByRole("button", { name: "src" });
+    folder.focus();
+    await user.keyboard("{Enter}");
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard("{ArrowDown}");
+    const nested = screen.getByRole("button", { name: "nested" });
+    expect(nested).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(nested).toHaveAttribute("aria-current", "page");
+    await user.keyboard("{ArrowUp}");
+    expect(folder).toHaveFocus();
+    await user.keyboard(" ");
+    expect(folder).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("nested")).toBeNull();
   });
 });

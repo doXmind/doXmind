@@ -54,21 +54,16 @@ describe("DropdownMenuItem highlight", () => {
   });
 });
 
-/**
- * `--sidebar-active` is `#ffffff`. That reads as an elevated pill against the sidebar's tinted
- * ground, which is what it is for — but `--popover` is also `#ffffff`, so on any overlay the token
- * paints nothing at all. The command palette used it for the keyboard-selected row: measured on the
- * packaged app, the selected row was rgb(255,255,255) on a rgb(255,255,255) panel, so arrowing
- * through the palette moved an invisible selection while the *unselected* rows still had a visible
- * hover fill.
- */
+// The sidebar uses a flat selected row. Floating menus have their own accent token.
 describe("overlay rows never use the sidebar's active token", () => {
   const globals = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
 
-  it("is the same colour as a popover in the light theme, which is why it cannot be used there", () => {
+  it("distinguishes the selected file from both the canvas and unselected rows", () => {
     const root = globals.slice(globals.indexOf(":root"), globals.indexOf(".dark"));
-    expect(/--sidebar-active:\s*#ffffff/.test(root)).toBe(true);
-    expect(/--popover:\s*0 0% 100%/.test(root)).toBe(true);
+    const active = root.match(/--sidebar-active:\s*#([0-9a-f]{6});/)?.[1];
+    expect(active).toBeDefined();
+    expect(active).not.toBe("ffffff");
+    expect(active).not.toBe("f7f7f7");
   });
 
   it("is absent from every overlay component", () => {

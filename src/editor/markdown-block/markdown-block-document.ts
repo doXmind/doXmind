@@ -30,21 +30,21 @@ export type MarkdownBlockKind =
 const nativeBlockLexer = new Marked({ gfm: true });
 
 export interface MarkdownBlockView {
-  id: string;
-  kind: MarkdownBlockKind;
-  level?: 1 | 2 | 3 | 4 | 5 | 6;
-  depth?: number;
-  from: number;
-  to: number;
-  raw: string;
-  editable: boolean;
-  checked?: boolean;
+  readonly id: string;
+  readonly kind: MarkdownBlockKind;
+  readonly level?: 1 | 2 | 3 | 4 | 5 | 6;
+  readonly depth?: number;
+  readonly from: number;
+  readonly to: number;
+  readonly raw: string;
+  readonly editable: boolean;
+  readonly checked?: boolean;
 }
 
 export interface MarkdownBlockSnapshot {
-  revision: number;
-  markdown: string;
-  blocks: readonly MarkdownBlockView[];
+  readonly revision: number;
+  readonly markdown: string;
+  readonly blocks: readonly MarkdownBlockView[];
 }
 
 export interface Utf16Range {
@@ -136,6 +136,8 @@ export type MarkdownBlockCommand =
       type: "replaceBlocks";
       blockIds: readonly string[];
       markdown: string;
+      /** A clipboard replacement restores the original selection direction on undo. */
+      pasteSelection?: { anchorId: string; focusId: string };
     }
   | {
       type: "setKind";
@@ -170,6 +172,8 @@ export interface MarkdownBlockApplyResult {
   selection?: { blockId: string; anchor: number; head: number };
 }
 
+type SourceSelection = NonNullable<MarkdownBlockApplyResult["selection"]>;
+
 interface MarkdownBlockSpan {
   id: string;
   kind: MarkdownBlockKind;
@@ -190,6 +194,8 @@ interface MarkdownBlockSource {
 interface MarkdownBlockState {
   markdown: string;
   blocks: MarkdownBlockSpan[];
+  paste?: { anchorId: string; focusId: string; targetId: string };
+  caret?: { before: SourceSelection; after: SourceSelection };
 }
 
 type ListItemBlockKind = "bullet_list_item" | "ordered_list_item" | "task_list_item";
@@ -229,6 +235,7 @@ export class MarkdownBlockDocument {
   private static readonly HISTORY_LIMIT = 200;
 
   private revision = 0;
+  private snapshot?: MarkdownBlockSnapshot;
   private markdown: string;
   private blocks: MarkdownBlockSpan[];
   private nextBlockNumber: number;
@@ -268,12 +275,18 @@ export class MarkdownBlockDocument {
   }
 
   getSnapshot(): MarkdownBlockSnapshot {
-    const blocks = this.blocks.map((block) => blockViewFromSpan(this.markdown, block));
-    return {
-      revision: this.revision,
-      markdown: this.markdown,
-      blocks,
-    };
+    // All source changes, including undo and redo, advance the revision.
+    if (this.snapshot?.revision !== this.revision) {
+      const blocks = this.blocks.map((block) =>
+        Object.freeze(blockViewFromSpan(this.markdown, block))
+      );
+      this.snapshot = Object.freeze({
+        revision: this.revision,
+        markdown: this.markdown,
+        blocks: Object.freeze(blocks),
+      });
+    }
+    return this.snapshot;
   }
 
   /**
@@ -286,11 +299,30 @@ export class MarkdownBlockDocument {
     this.lastTypedEdit = null;
   }
 
+  get undoPasteSelection() {
+    const paste = this.undoStack.at(-1)?.paste;
+    return paste ? { anchorId: paste.anchorId, focusId: paste.focusId } : null;
+  }
+
+  get redoPasteTarget() {
+    return this.redoStack.at(-1)?.paste?.targetId;
+  }
+
+  get undoCaret() {
+    const selection = this.undoStack.at(-1)?.caret?.before;
+    return selection && { ...selection };
+  }
+
+  get redoCaret() {
+    const selection = this.redoStack.at(-1)?.caret?.after;
+    return selection && { ...selection };
+  }
+
   undo(): MarkdownBlockSnapshot {
     this.lastTypedEdit = null;
     const previous = this.undoStack.pop();
     if (!previous) return this.getSnapshot();
-    this.pushRedo(this.cloneState());
+    this.pushRedo(this.cloneState(previous.paste, previous.caret));
     this.restoreState(previous);
     this.revision += 1;
     return this.getSnapshot();
@@ -300,13 +332,30 @@ export class MarkdownBlockDocument {
     this.lastTypedEdit = null;
     const next = this.redoStack.pop();
     if (!next) return this.getSnapshot();
-    this.pushUndo(this.cloneState());
+    this.pushUndo(this.cloneState(next.paste, next.caret));
     this.restoreState(next);
     this.revision += 1;
     return this.getSnapshot();
   }
 
-  apply(command: MarkdownBlockCommand): MarkdownBlockApplyResult {
+  apply(command: MarkdownBlockCommand, before?: SourceSelection): MarkdownBlockApplyResult {
+    const revision = this.revision;
+    const result = this.applyCommand(command);
+    if (before && result.selection && revision !== this.revision) {
+      const step = this.undoStack.at(-1);
+      if (step) {
+        // A typing run shares one checkpoint. Keep its first insertion point as each
+        // subsequent keystroke advances the end, both in the respective source offsets.
+        step.caret = {
+          before: step.caret?.before ?? { ...before },
+          after: { ...result.selection },
+        };
+      }
+    }
+    return result;
+  }
+
+  private applyCommand(command: MarkdownBlockCommand): MarkdownBlockApplyResult {
     // Only typing can extend a run. Every structural command is its own undo step, so a split, a
     // move or an indent can never be swallowed into the keystrokes around it.
     if (command.type !== "replaceText") this.lastTypedEdit = null;
@@ -490,6 +539,7 @@ export class MarkdownBlockDocument {
       // so an unverifiable drop is refused outright rather than landed as source.
       if (normalized === null) return { snapshot: this.getSnapshot() };
       reordered.splice(beforeIndex, 0, ...normalized);
+      preservePageEnding(reordered, sourceBlocks[sourceBlocks.length - 1]);
       for (const boundaryIndex of [beforeIndex - 1, beforeIndex + selected.length - 1]) {
         if (boundaryIndex < 0 || boundaryIndex >= reordered.length - 1) continue;
         // Looseness belongs to the list, not to the Block that arrived in it, so it is read from
@@ -627,19 +677,31 @@ export class MarkdownBlockDocument {
       );
       const previous = sourceBlocks[firstIndex - 1];
       const following = sourceBlocks[firstIndex + length];
-      if (previous) {
+      const last = replacements.length - 1;
+      if (command.pasteSelection && !splitBlockSource(replacements[last].raw).separator) {
+        // A clipboard fragment usually omits the separator owned by the last selected Block.
+        replacements[last].raw += splitBlockSource(
+          sourceBlocks[firstIndex + length - 1].raw
+        ).separator;
+      }
+      if (
+        previous &&
+        !(command.pasteSelection && hasSingleLineBoundary(previous, replacements[0]))
+      ) {
         sourceBlocks[firstIndex - 1] = ensureDeletionBoundary(previous, replacements[0], newline);
       }
-      if (following) {
-        const lastReplacementIndex = replacements.length - 1;
-        replacements[lastReplacementIndex] = ensureDeletionBoundary(
-          replacements[lastReplacementIndex],
-          following,
-          newline
-        );
+      if (
+        following &&
+        !(command.pasteSelection && hasSingleLineBoundary(replacements[last], following))
+      ) {
+        replacements[last] = ensureDeletionBoundary(replacements[last], following, newline);
       }
 
-      this.recordHistory();
+      this.recordHistory(
+        command.pasteSelection
+          ? { ...command.pasteSelection, targetId: replacements[last].id }
+          : undefined
+      );
       sourceBlocks.splice(firstIndex, length, ...replacements);
       this.commitSources(sourceBlocks);
       this.revision += 1;
@@ -727,9 +789,10 @@ export class MarkdownBlockDocument {
       reordered.splice(index, 1);
       const removalBoundaryIndex = index - 1;
       if (removalBoundaryIndex >= 0 && removalBoundaryIndex < reordered.length - 1) {
-        reordered[removalBoundaryIndex] = ensureBlockBoundary(
+        reordered[removalBoundaryIndex] = ensureMovedBlockBoundary(
           reordered[removalBoundaryIndex],
           reordered[removalBoundaryIndex + 1],
+          null,
           preferredLineEnding(
             reordered[removalBoundaryIndex].raw,
             reordered[removalBoundaryIndex + 1].raw,
@@ -744,13 +807,15 @@ export class MarkdownBlockDocument {
       if (beforeIndex < 0) throw new Error(`unknown before block: ${command.beforeId}`);
       this.recordHistory();
       reordered.splice(beforeIndex, 0, block);
+      preservePageEnding(reordered, sourceBlocks[sourceBlocks.length - 1]);
       // Only the two boundaries touching the insertion point are new. Do not
       // normalize unrelated blocks merely because one block moved.
       for (const boundaryIndex of [beforeIndex - 1, beforeIndex]) {
         if (boundaryIndex >= 0 && boundaryIndex < reordered.length - 1) {
-          reordered[boundaryIndex] = ensureBlockBoundary(
+          reordered[boundaryIndex] = ensureMovedBlockBoundary(
             reordered[boundaryIndex],
             reordered[boundaryIndex + 1],
+            null,
             preferredLineEnding(
               reordered[boundaryIndex].raw,
               reordered[boundaryIndex + 1].raw,
@@ -1217,8 +1282,13 @@ export class MarkdownBlockDocument {
     this.blocks = spansFromSources(blocks);
   }
 
-  private cloneState(): MarkdownBlockState {
+  private cloneState(
+    paste?: MarkdownBlockState["paste"],
+    caret?: MarkdownBlockState["caret"]
+  ): MarkdownBlockState {
     return {
+      paste,
+      caret,
       markdown: this.markdown,
       blocks: this.blocks.map((block) => ({ ...block })),
     };
@@ -1229,8 +1299,8 @@ export class MarkdownBlockDocument {
     this.blocks = state.blocks.map((block) => ({ ...block }));
   }
 
-  private recordHistory(): void {
-    this.pushUndo(this.cloneState());
+  private recordHistory(paste?: MarkdownBlockState["paste"]): void {
+    this.pushUndo(this.cloneState(paste));
     this.redoStack = [];
   }
 
@@ -1424,6 +1494,19 @@ function ensureBlockBoundary(
   };
 }
 
+// The closing separator belongs to the Page. Exchange it with the gap left by
+// the new last Block before repairing the two newly adjacent boundaries.
+function preservePageEnding(reordered: MarkdownBlockSource[], previous: MarkdownBlockSource): void {
+  const end = reordered.length - 1;
+  const last = reordered[end];
+  if (last.id === previous.id) return;
+  const index = reordered.findIndex((block) => block.id === previous.id);
+  const moved = reordered[index];
+  const { content, separator } = splitBlockSource(last.raw);
+  reordered[index] = { ...moved, raw: splitBlockSource(moved.raw).content + separator };
+  reordered[end] = { ...last, raw: content + splitBlockSource(previous.raw).separator };
+}
+
 /**
  * `ensureBlockBoundary`, but a junction inside one list is written with the number of line endings
  * that list already used.
@@ -1441,7 +1524,7 @@ function ensureMovedBlockBoundary(
   newline: "\r\n" | "\n" | "\r"
 ): MarkdownBlockSource {
   if (looseness === null || !listItemsShareContainer(left, right)) {
-    return ensureBlockBoundary(left, right, newline);
+    return hasSingleLineBoundary(left, right) ? left : ensureBlockBoundary(left, right, newline);
   }
   const { content, separator } = splitBlockSource(left.raw);
   if (countLineEndings(separator) === looseness) return left;
@@ -1511,6 +1594,19 @@ function ensureDuplicateInsertionBoundary(
     return { ...left, raw: `${content}${newline}` };
   }
   return ensureBlockBoundary(left, right, newline);
+}
+
+// A heading can immediately precede prose. Keep a single authored line ending
+// only when the joined source still parses with a boundary at this offset.
+function hasSingleLineBoundary(left: MarkdownBlockSource, right: MarkdownBlockSource): boolean {
+  if (countLineEndings(splitBlockSource(left.raw).separator) !== 1) return false;
+  const [first] = scanMarkdownSource(left.raw + right.raw);
+  // Without its parent, a deeply nested item can look like indented code.
+  // That apparent boundary would let the following paragraph continue the list.
+  return (
+    first?.to === left.raw.length &&
+    (!isListItemBlockKind(left.kind) || first.listDepth !== undefined)
+  );
 }
 
 function ensureDeletionBoundary(
@@ -2131,11 +2227,10 @@ function spansFromSources(blocks: MarkdownBlockSource[]): MarkdownBlockSpan[] {
 
 function blockViewFromSpan(markdown: string, block: MarkdownBlockSpan): MarkdownBlockView {
   const raw = markdown.slice(block.from, block.to);
-  const listItem = listItemSyntax(raw, block.depth !== undefined);
   return {
     ...block,
     level: block.kind === "heading" ? headingLevel(raw) : undefined,
-    checked: listItem?.checked,
+    checked: block.kind === "task_list_item" ? listItemSyntax(raw, true)?.checked : undefined,
     raw,
   };
 }

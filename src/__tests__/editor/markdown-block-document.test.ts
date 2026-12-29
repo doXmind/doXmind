@@ -3,6 +3,57 @@ import { describe, expect, it } from "vitest";
 import { MarkdownBlockDocument } from "@/editor/markdown-block/markdown-block-document";
 
 describe("MarkdownBlockDocument", () => {
+  it("builds one snapshot per revision across typing, undo and redo", () => {
+    const source = "正文😀\r\n\r\n- [x] 完成\r\n";
+    const page = MarkdownBlockDocument.fromMarkdown(source);
+    const original = page.getSnapshot();
+    expect(page.getSnapshot()).toBe(original);
+    const { snapshot } = page.apply({
+      type: "replaceText",
+      blockId: original.blocks[0].id,
+      range: { from: 2, to: 2 },
+      text: "中",
+    });
+    expect(snapshot).not.toBe(original);
+    expect(page.getSnapshot()).toBe(snapshot);
+    expect(original.markdown).toBe(source);
+    expect(snapshot.markdown).toBe("正文中😀\r\n\r\n- [x] 完成\r\n");
+    expect(snapshot.blocks[1].checked).toBe(true);
+    expect(snapshot.blocks[1].from).toBe(original.blocks[1].from + 1);
+    const undone = page.undo();
+    expect(undone.markdown).toBe(source);
+    expect(page.getSnapshot()).toBe(undone);
+    const redone = page.redo();
+    expect(redone.markdown).toBe(snapshot.markdown);
+    expect(page.getSnapshot()).toBe(redone);
+  });
+
+  it("keeps a history entry's source offsets independent of callers and refused commands", () => {
+    const page = MarkdownBlockDocument.fromMarkdown("春风🌱正好");
+    const blockId = page.getSnapshot().blocks[0].id;
+    const before = { blockId, anchor: 4, head: 4 };
+    const result = page.apply({ type: "split", blockId, at: 4 }, before);
+    const after = { blockId: result.snapshot.blocks[1].id, anchor: 0, head: 0 };
+    before.head = 0;
+    result.selection!.head = 1;
+    page.apply({ type: "mergeBackward", blockId }, { blockId, anchor: 0, head: 0 });
+    expect(page.undoCaret).toEqual({ blockId, anchor: 4, head: 4 });
+    page.undo();
+    expect(page.redoCaret).toEqual(after);
+  });
+
+  it("prevents callers from mutating the snapshot shared by the editor and save", () => {
+    const page = MarkdownBlockDocument.fromMarkdown("正文\r\n");
+    const snapshot = page.getSnapshot();
+    expect.soft(Reflect.set(snapshot, "markdown", "replaced")).toBe(false);
+    expect.soft(Reflect.set(snapshot.blocks[0], "from", 99)).toBe(false);
+    expect.soft(Reflect.set(snapshot.blocks, "length", 0)).toBe(false);
+    expect(page.getSnapshot()).toMatchObject({
+      markdown: "正文\r\n",
+      blocks: [{ from: 0, raw: "正文\r\n" }],
+    });
+  });
+
   it("classifies valid and invalid Collection definitions as exact source-only blocks", () => {
     const valid =
       '```doxmind-collection\r\n{"version":1,"view":"table","filters":[],"columns":["status"],"sort":[]}\r\n```\r\n\r\n';
@@ -675,13 +726,34 @@ describe("MarkdownBlockDocument", () => {
       beforeId: before.blocks[0].id,
     });
 
-    expect(result.snapshot.markdown).toBe("Gamma\n\nAlpha\n\n# Beta\n\n");
+    expect(result.snapshot.markdown).toBe("Gamma\n\nAlpha\n\n# Beta\n");
     expect(result.snapshot.blocks.map((block) => block.id)).toEqual([
       before.blocks[2].id,
       before.blocks[0].id,
       before.blocks[1].id,
     ]);
   });
+
+  it.each(["", "\r\n", "\r\n \t\r\n\r\n"])(
+    "keeps the Page ending %j when dragging a paragraph below the last one",
+    (ending) => {
+      const source = "# 标题\r\n甲😀\r\n\r\n乙" + ending;
+      const page = MarkdownBlockDocument.fromMarkdown(source);
+      const before = page.getSnapshot();
+      const moved = page.apply({
+        type: "moveBlocks",
+        blockIds: [before.blocks[1].id],
+        beforeId: null,
+      }).snapshot;
+      expect(moved.markdown).toBe("# 标题\r\n乙\r\n\r\n甲😀" + ending);
+      const reopened = MarkdownBlockDocument.fromMarkdown(moved.markdown).getSnapshot();
+      expect(reopened.blocks.map((block) => block.raw)).toEqual(
+        moved.blocks.map((block) => block.raw)
+      );
+      expect(page.undo().markdown).toBe(source);
+      expect(page.redo().markdown).toBe(moved.markdown);
+    }
+  );
 
   it("moves a list parent together with every descendant", () => {
     const markdown = "- parent\n  - child\n    1. grandchild\n- sibling\n";
@@ -702,6 +774,22 @@ describe("MarkdownBlockDocument", () => {
       before.blocks[2].id,
     ]);
     expect(result.snapshot.blocks.map((block) => block.depth)).toEqual([0, 0, 1, 2]);
+  });
+
+  it("keeps the paragraph after a moved subtree out of its last list item", () => {
+    const subtree = "- parent\n  - child\n    - grandchild\n";
+    const source = subtree + "- sibling\n\nAfter\n";
+    const page = MarkdownBlockDocument.fromMarkdown(source);
+    const { blocks } = page.getSnapshot();
+    const { snapshot } = page.apply({
+      type: "moveBlocks",
+      blockIds: blocks.slice(0, 3).map((block) => block.id),
+      beforeId: blocks[4].id,
+    });
+
+    expect(snapshot.markdown).toBe("- sibling\n" + subtree + "\nAfter\n");
+    expect(snapshot.blocks.map((block) => block.depth)).toEqual([0, 0, 1, 2, undefined]);
+    expect(page.undo().markdown).toBe(source);
   });
 
   it("rejects a grouped move that cuts a list subtree", () => {
@@ -1425,6 +1513,37 @@ describe("MarkdownBlockDocument", () => {
     expect(document.undo()).toEqual({ ...before, revision: 2 });
   });
 
+  it("adds only a required paragraph boundary and keeps paste history distinct from later typing", () => {
+    const original = "Before\r\n## 甲\r\n\r\n乙\r\n## After\r\n";
+    const page = MarkdownBlockDocument.fromMarkdown(original);
+    const [, first, second] = page.getSnapshot().blocks;
+    const selection = { anchorId: second.id, focusId: first.id };
+    const result = page.apply({
+      type: "replaceBlocks",
+      blockIds: [first.id, second.id],
+      pasteSelection: selection,
+      markdown: "新一\r\n\r\n新二",
+    });
+    const pasted = "Before\r\n\r\n新一\r\n\r\n新二\r\n## After\r\n";
+    expect(result.snapshot.markdown).toBe(pasted);
+    expect(
+      MarkdownBlockDocument.fromMarkdown(pasted)
+        .getSnapshot()
+        .blocks.map((b) => b.raw)
+    ).toEqual(result.snapshot.blocks.map((b) => b.raw));
+
+    const target = result.selection!.blockId;
+    page.apply({ type: "replaceText", blockId: target, range: { from: 2, to: 2 }, text: "。" });
+    expect(page.undoPasteSelection).toBeNull();
+    expect(page.undo().markdown).toBe(pasted);
+    expect(page.undoPasteSelection).toEqual(selection);
+    expect(page.undo().markdown).toBe(original);
+    expect(page.redoPasteTarget).toBe(target);
+    expect(page.redo().markdown).toBe(pasted);
+    expect(page.redoPasteTarget).toBeUndefined();
+    expect(page.redo().markdown).toBe(pasted.replace("新二", "新二。"));
+  });
+
   it("replaces a selected list parent together with its complete descendant subtree", () => {
     const markdown = "- Parent\r\n  - Child\r\n    1. Grandchild\r\n- Sibling\r\n";
     const document = MarkdownBlockDocument.fromMarkdown(markdown);
@@ -2029,9 +2148,7 @@ describe("moveBlocks re-indents what it moves", () => {
 
   it("leaves a paragraph move's own bytes untouched", () => {
     const result = move("one\n\ntwo\n\nthree\n", "three", "one");
-    // The trailing blank line is `ensureBlockBoundary` normalising the new last Block, unrelated to
-    // re-indenting; what matters is that no indentation was added or removed.
-    expect(result.markdown).toBe("three\n\none\n\ntwo\n\n");
+    expect(result.markdown).toBe("three\n\none\n\ntwo\n");
     expect(result.kinds).toEqual(["paragraph@-", "paragraph@-", "paragraph@-"]);
   });
 });
@@ -2261,9 +2378,7 @@ describe("a drop that would reinterpret the Blocks under it is refused", () => {
       beforeId: before.id,
     });
 
-    // The blank line at EOF is the separate, still-open trailing-separator defect; what this pins
-    // is that a drop whose neighbours all keep their meaning is not refused.
-    expect(result.snapshot.markdown).toBe("- alpha\n\nTail paragraph\n\n- beta\n\n");
+    expect(result.snapshot.markdown).toBe("- alpha\n\nTail paragraph\n\n- beta\n");
     expect(
       MarkdownBlockDocument.fromMarkdown(result.snapshot.markdown)
         .getSnapshot()

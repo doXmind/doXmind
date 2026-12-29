@@ -58,6 +58,34 @@ describe("BlockGutterControls", () => {
     expect(props.onAdd).not.toHaveBeenCalled();
   });
 
+  it("lets the input method choose a candidate before Enter can insert a block", () => {
+    const { props } = renderControls();
+    fireEvent.click(screen.getByRole("button", { name: "Insert block" }));
+    const input = screen.getByRole("searchbox", { name: "Search blocks" });
+    input.focus();
+    fireEvent.change(input, { target: { value: "quo" } });
+    fireEvent.compositionStart(input);
+    for (const key of ["ArrowDown", "Escape", "Enter"]) {
+      expect(fireEvent.keyDown(input, { key })).toBe(true);
+    }
+    expect(input).toHaveFocus();
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(props.onInsertKind).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(props.onInsertKind).toHaveBeenCalledExactlyOnceWith("quote", "below");
+  });
+
+  it("keeps the block actions filter focused on an IME escape", () => {
+    fireEvent.click(renderControls().getByRole("button", { name: "Block actions" }));
+    const input = screen.getByRole("searchbox", { name: "Search block actions" });
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(input).toHaveFocus();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input).not.toBeInTheDocument();
+  });
+
   it("filters the + menu, and takes Enter as the first match", async () => {
     const user = userEvent.setup();
     const { props } = renderControls();

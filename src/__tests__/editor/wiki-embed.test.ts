@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   parseWikiEmbedBlock,
   projectWikiEmbedBody,
+  wikiFragmentLine,
   resolveWikiEmbed,
   wikiEmbedIdentity,
 } from "@/editor/markdown-block/wiki-embed";
@@ -42,6 +43,18 @@ describe("parseWikiEmbedBlock", () => {
     expect(parseWikiEmbedBlock("\\![[Roadmap]]")).toBeNull();
     expect(parseWikiEmbedBlock("Before ![[Roadmap]]")).toBeNull();
     expect(parseWikiEmbedBlock("![[Roadmap]] after")).toBeNull();
+  });
+});
+
+describe("wikiFragmentLine", () => {
+  it("uses original body lines for formatted headings and unique anchors", () => {
+    const body = "# Top\r\n\r\n## **决定**\r\n\r\nSame text\r\n\r\nSame text ^x\r\n";
+    expect(wikiFragmentLine(body, { kind: "heading", value: "决定" })).toBe(3);
+    expect(wikiFragmentLine(body, { kind: "block", value: "x" })).toBe(7);
+  });
+  it("never jumps to guessed or opaque targets", () => {
+    expect(wikiFragmentLine("# One\n# one", { kind: "heading", value: "One" })).toBeNull();
+    expect(wikiFragmentLine("~~~\ncode ^x\n~~~", { kind: "block", value: "x" })).toBeNull();
   });
 });
 

@@ -8,6 +8,7 @@ const baseURL = externalBaseURL ?? `http://127.0.0.1:${frontendPort}`;
 export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: false,
+  forbidOnly: !!process.env.CI,
   reporter: "list",
   timeout: 60_000,
   expect: {
@@ -15,9 +16,7 @@ export default defineConfig({
   },
   use: {
     baseURL,
-    // Off in CI, where nothing uploads the artifact: the workflow has no `upload-artifact` step, so
-    // every action was being recorded and then discarded with the runner. Kept locally, where the
-    // trace viewer is the reason to have it.
+    // CI keeps Playwright's failure context without tracing successful runs.
     trace: process.env.CI ? "off" : "retain-on-failure",
   },
   projects: [

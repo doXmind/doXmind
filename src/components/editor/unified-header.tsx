@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   Check,
@@ -12,13 +11,13 @@ import {
   MoreHorizontal,
   Palette,
   PanelLeft,
+  References,
   Save,
-  Search,
+  FindPage,
   X,
-} from "lucide-react";
+} from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
-import { MENU_PANEL_CLASS, MENU_ROW_CLASS } from "@/components/ui/dropdown-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,35 +29,24 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { ThemePickerPanel } from "@/components/shared/shared-theme-toggle";
-import { cn, formatShortcut } from "@/lib/utils";
+import { cn, formatShortcut, isMacPlatform } from "@/lib/utils";
+import { formatBinding, referencePageId, viewReferencesCommand } from "@/lib/commands";
+import { bindingFor, useHotkeysStore } from "@/stores/hotkeys-store";
 import { useTranslations } from "next-intl";
 import { notify } from "@/lib/notifications";
 import { useLayoutStore } from "@/stores/layout-store";
 import { useFileStore } from "@/stores/file-store";
 import { useEditorStore } from "@/stores/editor-store";
-import { useEditorRefStore } from "@/stores/editor-ref-store";
+import { pendingEditorIds, useEditorRefStore } from "@/stores/editor-ref-store";
 import { Modal, ModalHeader, ModalFooter } from "@/components/ui/modal";
 import { useDesktopShell } from "@/hooks/use-desktop-shell";
-import { getDisplayName, isExcelFile, isMarkdownFile, isPdfFile } from "@/lib/document-types";
+import { getDisplayName, isMarkdownFile } from "@/lib/document-types";
 import { exportMarkdownAsPdf } from "@/lib/markdown-pdf-export";
 import { copyPageMarkdownSource } from "@/lib/markdown-source-copy";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
-import {
-  CsvGlyph,
-  MarkdownGlyph,
-  PdfGlyph,
-  SpreadsheetGlyph,
-} from "@/components/icons/document-glyphs";
-import type { FileItem } from "@/types";
+import { DocumentGlyph } from "@/components/icons/document-glyphs";
 
-function TabDocumentIcon({ file }: { file: FileItem }) {
-  if (isPdfFile(file)) return <PdfGlyph className="h-4 w-4" />;
-  if (isExcelFile(file)) return <SpreadsheetGlyph className="h-4 w-4" />;
-  if (/\.csv$/i.test(file.name)) return <CsvGlyph className="h-4 w-4" />;
-  return <MarkdownGlyph className="h-4 w-4 text-[var(--sidebar-icon)]" />;
-}
-
-/** Identifies a tab drag to the panes, which are outside this component. */
+const TAB_DRAG_TYPE = "application/x-doxmind-tab";
 
 export function UnifiedHeader() {
   const isFilesSidebarOpen = useLayoutStore((s) => s.isFilesSidebarOpen);
@@ -77,9 +65,12 @@ export function UnifiedHeader() {
   const closeOtherTabs = useFileStore((s) => s.closeOtherTabs);
   const closeAllTabs = useFileStore((s) => s.closeAllTabs);
   const openTarget = useFileStore((s) => s.openTarget);
+  const referenceBinding = useHotkeysStore((s) => bindingFor(viewReferencesCommand, s.overrides));
+  const canViewReferences = useFileStore(referencePageId) !== null;
   const closeTab = useFileStore((s) => s.closeTab);
   // Hide the sidebar toggle on the welcome screen — there's nothing to show.
   const hasOpenTarget = openTarget !== "none";
+  const hasSidebar = hasOpenTarget && isFilesSidebarOpen;
   const currentFileName = currentFile?.name;
   const isDirty = useEditorStore((s) => s.isDirty);
   const isSaving = useEditorStore((s) => s.isSaving);
@@ -151,6 +142,9 @@ export function UnifiedHeader() {
     void requestSave().catch(() => notify.error("Could not save Page"));
   };
 
+  const tabStrip = useRef<HTMLDivElement>(null);
+  const restoreTabFocus = useRef(false);
+
   // Perform the actual close. A never-saved buffer or a loose single file has
   // no workspace to fall back to, so closing returns to the welcome screen;
   // inside an open folder we close only that tab and keep the workspace open.
@@ -159,6 +153,7 @@ export function UnifiedHeader() {
     const targetId = fileId ?? store.currentFileId;
     if (!targetId) return;
     const wasActive = store.currentFileId === targetId;
+    restoreTabFocus.current = !!tabStrip.current?.contains(document.activeElement);
 
     if (store.transientFile?.id === targetId) {
       store.discardTransient();
@@ -176,15 +171,24 @@ export function UnifiedHeader() {
   const [tabMenu, setTabMenu] = useState<{ fileId: string; x: number; y: number } | null>(null);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
 
+  useLayoutEffect(() => {
+    // Reveal the whole tab, including its sibling Close button.
+    const tab = tabStrip.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (restoreTabFocus.current && document.activeElement === document.body) {
+      tab?.focus({ preventScroll: true });
+    }
+    restoreTabFocus.current = false;
+    tab?.parentElement?.scrollIntoView?.({
+      inline: "nearest",
+      block: "nearest",
+    });
+  }, [currentFileId, openTabIds, hasSidebar]);
+
   useEffect(() => {
     if (!tabMenu) return;
     const close = () => setTabMenu(null);
-    window.addEventListener("pointerdown", close);
     window.addEventListener("resize", close);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("resize", close);
-    };
+    return () => window.removeEventListener("resize", close);
   }, [tabMenu]);
 
   const handleActivateTab = (fileId: string) => {
@@ -195,10 +199,10 @@ export function UnifiedHeader() {
   const handleCloseTab = (fileId: string) => {
     const file = useFileStore.getState().files.find((candidate) => candidate.id === fileId);
     if (
-      fileId === currentFileId &&
       file &&
       isMarkdownFile(file) &&
-      useEditorStore.getState().isDirty
+      (pendingEditorIds().includes(fileId) ||
+        (fileId === currentFileId && useEditorStore.getState().isDirty))
     ) {
       setCloseRequestId(fileId);
       return;
@@ -211,7 +215,11 @@ export function UnifiedHeader() {
     const activeId = store.currentFileId;
     if (!activeId) return;
     const activeFile = store.files.find((file) => file.id === activeId);
-    if (activeFile && isMarkdownFile(activeFile) && useEditorStore.getState().isDirty) {
+    if (
+      activeFile &&
+      isMarkdownFile(activeFile) &&
+      (pendingEditorIds().includes(activeId) || useEditorStore.getState().isDirty)
+    ) {
       setCloseRequestId(activeId);
       return;
     }
@@ -250,16 +258,10 @@ export function UnifiedHeader() {
     <>
       <header
         data-window-drag-region
-        data-sidebar-open={hasOpenTarget && isFilesSidebarOpen ? "" : undefined}
+        data-sidebar-open={hasSidebar ? "" : undefined}
         className="desktop-chrome-header relative z-20 grid h-11 shrink-0 items-center text-foreground"
         style={{
-          // Column 1 tracks the sidebar width exactly (0 when collapsed) so
-          // column 2 is the SAME content region the editor surface uses below —
-          // that's what lets the header title share the editor's centered
-          // content frame and line up with the document text. The left controls
-          // (sidebar toggle / search) and macOS traffic lights float over the
-          // top-left as absolute siblings; the centered title clears them on
-          // its own, so no width reserve is needed here.
+          // Reserve exactly the width of the sidebar underneath the title bar.
           gridTemplateColumns: "var(--files-sidebar-width, 0px) minmax(0, 1fr)",
         }}
       >
@@ -298,8 +300,9 @@ export function UnifiedHeader() {
                   // already set from the assumption that these buttons sit on
                   // the header's own centre line. Nudging them down 5px put
                   // every control in the bar 5px below that centre instead.
-                  className="desktop-header-button relative z-10 h-7 w-7 rounded-md"
+                  className="desktop-header-button relative z-10 h-8 w-8 rounded-lg"
                   onClick={toggleFilesSidebar}
+                  aria-expanded={isFilesSidebarOpen}
                   aria-label={isFilesSidebarOpen ? t("hideFiles") : t("showFiles")}
                 >
                   <PanelLeft className="h-4 w-4" />
@@ -310,52 +313,46 @@ export function UnifiedHeader() {
         </div>
 
         <div
-          // Intentionally NOT a drag region: when the sidebar is collapsed
-          // this column's left edge sits at x=124px, just past the floating
-          // sidebar toggle (which ends at ~120px). Interactive descendants
-          // explicitly opt out of Electron's CSS drag region.
           className={cn(
             "relative col-start-2 h-full min-w-0",
-            hasOpenTarget && isFilesSidebarOpen && "desktop-chrome-content-panel"
+            hasSidebar && "desktop-chrome-content-panel"
           )}
         >
-          {tabFiles.length > 0 && (
-            <div
-              className={cn(
-                "absolute right-14 top-0 flex h-full min-w-0 items-end md:right-16",
-                isMacElectron && !isFilesSidebarOpen ? "left-[148px]" : "left-2"
-              )}
-            >
+          {/* Reserve the actual action width, including translated labels and larger UI text.
+              Only the tabs scroll. Unoccupied space remains available for dragging the window. */}
+          <div
+            className={cn(
+              "absolute inset-y-0 right-4 flex min-w-0 items-center gap-2",
+              hasSidebar ? "left-3" : isMacElectron ? "left-28" : "left-12"
+            )}
+          >
+            {tabFiles.length > 0 && (
               <div
-                className={cn(
-                  "flex h-10 min-w-0 items-end gap-1 overflow-x-auto overflow-y-hidden pr-2",
-                  // 4px, not 5: the tabs hang below the 44px header on purpose
-                  // so the active one merges into the page, but at 5px their
-                  // bottom edge landed at y=49 and covered the first pixel of
-                  // the Page-properties row, whose top is y=48.
-                  isMacElectron && "relative top-1"
-                )}
+                ref={tabStrip}
+                className="flex h-full min-w-0 items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
                 role="tablist"
                 data-no-drag
               >
-                {tabFiles.map((file) => {
+                {tabFiles.map((file, index) => {
                   const isActive = file.id === currentFileId;
                   const isPage = isMarkdownFile(file);
                   const displayName = getDisplayName(file.name);
                   return (
                     <div
                       key={file.id}
-                      role="tab"
-                      tabIndex={0}
-                      aria-selected={isActive}
+                      className={cn(
+                        "group flex h-8 min-w-[min(112px,100%)] max-w-[min(208px,100%)] shrink-0 items-center rounded-lg pr-1 transition-colors",
+                        isActive
+                          ? "bg-foreground/[0.065] text-foreground dark:bg-foreground/10"
+                          : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
+                      )}
                       data-no-drag
-                      title={file.storageHandle?.relPath ?? file.name}
                       // Dragging within the bar reorders. Dropped anywhere else the drag is
                       // simply abandoned.
                       draggable
                       onDragStart={(event) => {
                         event.dataTransfer.effectAllowed = "move";
-                        event.dataTransfer.setData("text/plain", file.id);
+                        event.dataTransfer.setData(TAB_DRAG_TYPE, file.id);
                         setDraggingTabId(file.id);
                       }}
                       onDragEnd={() => setDraggingTabId(null)}
@@ -365,8 +362,9 @@ export function UnifiedHeader() {
                         event.dataTransfer.dropEffect = "move";
                       }}
                       onDrop={(event) => {
-                        const draggedId = event.dataTransfer.getData("text/plain") || draggingTabId;
-                        if (!draggedId || draggedId === file.id) return;
+                        const draggedId = event.dataTransfer.getData(TAB_DRAG_TYPE);
+                        if (!draggedId || draggedId !== draggingTabId || draggedId === file.id)
+                          return;
                         event.preventDefault();
                         reorderTab(
                           draggedId,
@@ -376,49 +374,73 @@ export function UnifiedHeader() {
                       }}
                       onContextMenu={(event) => {
                         event.preventDefault();
-                        setTabMenu({ fileId: file.id, x: event.clientX, y: event.clientY });
+                        setTabMenu({
+                          fileId: file.id,
+                          x: Math.max(8, Math.min(event.clientX, window.innerWidth - 200)),
+                          y: event.clientY,
+                        });
                       }}
-                      onClick={() => handleActivateTab(file.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          handleActivateTab(file.id);
-                        }
-                      }}
-                      className={cn(
-                        "group relative flex h-8 min-w-[132px] max-w-[224px] shrink-0 cursor-default items-center gap-2 rounded-t-md border px-2.5 text-left backdrop-blur-md transition-colors",
-                        isActive
-                          ? "border-border/80 border-b-background bg-background text-foreground shadow-[0_-1px_0_hsl(var(--foreground)/0.04)_inset]"
-                          : "border-transparent bg-background/45 text-muted-foreground hover:bg-background/70 hover:text-foreground"
-                      )}
                     >
-                      <TabDocumentIcon file={file} />
-                      <span className="text-ui-sm min-w-0 flex-1 truncate font-medium">
-                        {displayName}
-                      </span>
-                      {isActive && isPage && isSaving ? (
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
-                      ) : isActive && isPage && isDirty ? (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
-                      ) : null}
-                      <span
-                        aria-hidden
-                        className={cn(
-                          "absolute bottom-[-1px] left-0 right-0 h-px",
-                          isActive ? "bg-background" : "bg-transparent"
-                        )}
-                      />
                       <button
                         type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          handleCloseTab(file.id);
+                        role="tab"
+                        tabIndex={isActive || (!currentFileId && index === 0) ? 0 : -1}
+                        aria-selected={isActive}
+                        title={file.storageHandle?.relPath ?? file.name}
+                        className="text-ui-base flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pl-2.5 pr-1.5 text-left font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        onClick={() => handleActivateTab(file.id)}
+                        onKeyDown={(event) => {
+                          if (event.altKey || event.metaKey || event.ctrlKey || tabMenu) return;
+                          const tabs =
+                            tabStrip.current?.querySelectorAll<HTMLElement>('[role="tab"]');
+                          if (!tabs?.length) return;
+                          const last = tabs.length - 1;
+                          let next: number;
+                          switch (event.key) {
+                            case "ArrowLeft":
+                              next = index === 0 ? last : index - 1;
+                              break;
+                            case "ArrowRight":
+                              next = index === last ? 0 : index + 1;
+                              break;
+                            case "Home":
+                              next = 0;
+                              break;
+                            case "End":
+                              next = last;
+                              break;
+                            default:
+                              return;
+                          }
+                          event.preventDefault();
+                          tabs[next].focus();
                         }}
+                      >
+                        <DocumentGlyph
+                          file={file}
+                          active={isActive}
+                          className={cn(
+                            "h-4 w-4 shrink-0",
+                            !isActive && "text-[var(--sidebar-icon)]"
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{displayName}</span>
+                        {isActive && isPage && isSaving ? (
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
+                        ) : isActive && isPage && isDirty ? (
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={isActive ? 0 : -1}
+                        onClick={() => handleCloseTab(file.id)}
                         aria-label={t("closeDocument")}
-                        title={t("closeDocument")}
+                        title={t("closeDocument") + " · " + displayName}
                         className={cn(
-                          "flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground",
-                          !isActive && "opacity-0 group-hover:opacity-100"
+                          "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          !isActive &&
+                            "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
                         )}
                       >
                         <X className="h-4 w-4" />
@@ -427,68 +449,30 @@ export function UnifiedHeader() {
                   );
                 })}
               </div>
-            </div>
-          )}
-
-          {tabMenu &&
-            typeof document !== "undefined" &&
-            createPortal(
-              <div
-                role="menu"
-                aria-label={t("tabActions")}
-                style={{ position: "fixed", top: tabMenu.y, left: tabMenu.x }}
-                className={`z-50 min-w-[180px] ${MENU_PANEL_CLASS}`}
-                onPointerDown={(event) => event.stopPropagation()}
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={MENU_ROW_CLASS}
-                  onClick={() => {
-                    handleCloseTab(tabMenu.fileId);
-                    setTabMenu(null);
-                  }}
-                >
-                  {t("closeTab")}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={MENU_ROW_CLASS}
-                  onClick={() => {
-                    closeOtherTabs(tabMenu.fileId);
-                    setTabMenu(null);
-                  }}
-                >
-                  {t("closeOtherTabs")}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={MENU_ROW_CLASS}
-                  onClick={() => {
-                    closeAllTabs();
-                    setTabMenu(null);
-                  }}
-                >
-                  {t("closeAllTabs")}
-                </button>
-              </div>,
-              document.body
             )}
-          {title && tabFiles.length === 0 && (
-            <div
-              className={cn(
-                "absolute top-0 flex h-full items-center",
-                isMacElectron && !isFilesSidebarOpen ? "left-[148px]" : "left-4"
-              )}
+
+            <DropdownMenu
+              open={!!tabMenu}
+              onOpenChange={(open) => {
+                if (!open) setTabMenu(null);
+              }}
+              anchorPoint={tabMenu}
             >
+              <DropdownMenuContent aria-label={t("tabActions")} className="w-48">
+                <DropdownMenuItem onClick={() => tabMenu && handleCloseTab(tabMenu.fileId)}>
+                  {t("closeTab")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => tabMenu && void closeOtherTabs(tabMenu.fileId)}>
+                  {t("closeOtherTabs")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void closeAllTabs()}>
+                  {t("closeAllTabs")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {title && tabFiles.length === 0 && (
               <div
-                className={cn(
-                  "flex h-8 min-w-0 max-w-[min(420px,100%)] cursor-default items-center gap-1.5 rounded-md bg-background/70 pl-2.5 pr-1.5 backdrop-blur-md transition-colors hover:bg-[var(--sidebar-hover)]",
-                  // Same 4px as the tab strip this slot alternates with.
-                  isMacElectron && "relative top-1"
-                )}
+                className="flex h-8 min-w-0 max-w-[420px] items-center gap-2 rounded-lg bg-foreground/[0.065] pl-2.5 pr-1 dark:bg-foreground/10"
                 aria-label={title}
               >
                 <span className="text-ui-base min-w-0 truncate font-semibold text-foreground">
@@ -500,106 +484,146 @@ export function UnifiedHeader() {
                     onClick={handleCloseDocument}
                     aria-label={t("closeDocument")}
                     title={t("closeDocument")}
-                    className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 )}
               </div>
-            </div>
-          )}
-
-          {/* Options menu — pinned to the header's far-right corner, on the
-              one 16px chrome inset the outline rail and the word count use. */}
-          <div className="absolute right-4 top-0 flex h-full items-center">
-            {currentFileName && isCurrentPage && (
-              <DropdownMenu>
-                <Tooltip content={t("moreTooltip")} side="bottom">
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="desktop-header-button relative h-7 w-7 rounded-md bg-background/70 backdrop-blur-md"
-                      aria-label={t("moreActions")}
-                    >
-                      <MoreHorizontal className="h-4 w-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                </Tooltip>
-                <DropdownMenuContent align="end" className="w-56">
-                  {/* Save state lives in the bottom status bar for Markdown;
-                        mirrored here because PDF/Excel have no status bar. */}
-                  <div className="text-ui-xs flex items-center gap-1.5 px-2 py-1.5 text-muted-foreground">
-                    {isSaving ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : isDirty ? (
-                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                    ) : (
-                      <Check className="h-4 w-4 text-green-600 dark:text-green-500" />
-                    )}
-                    <span>{saveLabel}</span>
-                  </div>
-
-                  <DropdownMenuSeparator />
-
-                  <DropdownMenuItem onClick={handleSaveNow}>
-                    <Save className="mr-2 h-4 w-4" />
-                    {t("save")}
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      {formatShortcut("Ctrl+S")}
-                    </span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => toggleAutosave()}>
-                    <Check
-                      className={cn("mr-2 h-4 w-4", autosaveEnabled ? "opacity-100" : "opacity-0")}
-                    />
-                    {t("autosave")}
-                  </DropdownMenuItem>
-
-                  <DropdownMenuSeparator />
-
-                  {isDesktop && (
-                    <DropdownMenuItem onClick={() => void handleCopyMarkdownSource()}>
-                      <Copy className="mr-2 h-4 w-4" />
-                      {t("copyMarkdownSource")}
-                    </DropdownMenuItem>
-                  )}
-
-                  <DropdownMenuItem onClick={() => void handleExportPdf()}>
-                    <Download className="mr-2 h-4 w-4" />
-                    {t("exportAsPDF")}
-                  </DropdownMenuItem>
-
-                  <DropdownMenuItem onClick={handleFind}>
-                    <Search className="mr-2 h-4 w-4" />
-                    {t("find")}
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      {formatShortcut("Ctrl+F")}
-                    </span>
-                  </DropdownMenuItem>
-
-                  <DropdownMenuSeparator />
-
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger>
-                      <Palette className="mr-2 h-4 w-4" />
-                      {tSettings("appearance")}
-                    </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent className="w-[280px] p-3">
-                      <ThemePickerPanel />
-                    </DropdownMenuSubContent>
-                  </DropdownMenuSub>
-
-                  <DropdownMenuItem onClick={() => setKeyboardShortcutsOpen(true)}>
-                    <Keyboard className="mr-2 h-4 w-4" />
-                    {t("keyboardShortcuts")}
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      {formatShortcut("Ctrl+?")}
-                    </span>
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
             )}
+
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {canViewReferences && (
+                <Tooltip
+                  content={[
+                    t("viewReferences"),
+                    referenceBinding && formatBinding(referenceBinding, isMacPlatform()),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  side="bottom"
+                >
+                  <Button
+                    data-native-editor-overlay
+                    variant="ghost"
+                    size="sm"
+                    className="desktop-header-button text-ui-sm h-8 w-8 gap-2 rounded-lg px-0 transition-colors md:w-auto md:px-2.5"
+                    aria-label={t("viewReferences")}
+                    aria-haspopup="dialog"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => viewReferencesCommand.run()}
+                  >
+                    <References aria-hidden className="h-4 w-4" />
+                    <span className="hidden md:inline">{t("referencesLabel")}</span>
+                  </Button>
+                </Tooltip>
+              )}
+              {currentFileName && isCurrentPage && (
+                <DropdownMenu>
+                  <Tooltip content={t("moreTooltip")} side="bottom">
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="desktop-header-button relative h-8 w-8 rounded-lg"
+                        aria-label={t("moreActions")}
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                  </Tooltip>
+                  <DropdownMenuContent align="end" className="w-56">
+                    {/* Save state lives in the bottom status bar for Markdown;
+                        mirrored here because PDF/Excel have no status bar. */}
+                    <div className="text-ui-xs flex items-center gap-1.5 px-2 py-1.5 text-muted-foreground">
+                      {isSaving ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : isDirty ? (
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                      ) : (
+                        <Check className="h-4 w-4 text-green-600 dark:text-green-500" />
+                      )}
+                      <span>{saveLabel}</span>
+                    </div>
+
+                    <DropdownMenuSeparator />
+
+                    <DropdownMenuItem onClick={handleSaveNow}>
+                      <Save className="mr-2 h-4 w-4" />
+                      {t("save")}
+                      <span className="ml-auto text-xs text-muted-foreground">
+                        {formatShortcut("Ctrl+S")}
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => toggleAutosave()}>
+                      <Check
+                        className={cn(
+                          "mr-2 h-4 w-4",
+                          autosaveEnabled ? "opacity-100" : "opacity-0"
+                        )}
+                      />
+                      {t("autosave")}
+                    </DropdownMenuItem>
+
+                    <DropdownMenuSeparator />
+
+                    {isDesktop && (
+                      <DropdownMenuItem onClick={() => void handleCopyMarkdownSource()}>
+                        <Copy className="mr-2 h-4 w-4" />
+                        {t("copyMarkdownSource")}
+                      </DropdownMenuItem>
+                    )}
+
+                    <DropdownMenuItem onClick={() => void handleExportPdf()}>
+                      <Download className="mr-2 h-4 w-4" />
+                      {t("exportAsPDF")}
+                    </DropdownMenuItem>
+
+                    <DropdownMenuItem onClick={handleFind}>
+                      <FindPage className="mr-2 h-4 w-4" />
+                      {t("find")}
+                      <span className="ml-auto text-xs text-muted-foreground">
+                        {formatShortcut("Ctrl+F")}
+                      </span>
+                    </DropdownMenuItem>
+                    {canViewReferences && (
+                      <DropdownMenuItem onClick={() => viewReferencesCommand.run()}>
+                        <References className="mr-2 h-4 w-4" />
+                        <span>{t("viewReferences")}</span>
+                        {referenceBinding && (
+                          <span aria-hidden className="ml-auto text-xs text-muted-foreground">
+                            {formatBinding(referenceBinding, isMacPlatform())}
+                          </span>
+                        )}
+                      </DropdownMenuItem>
+                    )}
+
+                    <DropdownMenuSeparator />
+
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger>
+                        <Palette className="mr-2 h-4 w-4" />
+                        {tSettings("appearance")}
+                      </DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent
+                        aria-label={tSettings("appearance")}
+                        className="w-[280px] p-3"
+                      >
+                        <ThemePickerPanel />
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
+
+                    <DropdownMenuItem onClick={() => setKeyboardShortcutsOpen(true)}>
+                      <Keyboard className="mr-2 h-4 w-4" />
+                      {t("keyboardShortcuts")}
+                      <span className="ml-auto text-xs text-muted-foreground">
+                        {formatShortcut("Ctrl+?")}
+                      </span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
           </div>
         </div>
       </header>

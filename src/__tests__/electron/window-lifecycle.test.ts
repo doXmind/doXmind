@@ -59,6 +59,44 @@ describe("Electron window lifecycle", () => {
     vi.useRealTimers();
   });
 
+  it("retains an early Quit until the renderer can actually answer, exactly once", () => {
+    const win = new FakeWindow(9);
+    const deliver = vi.fn();
+    const quit = vi.fn();
+    const lifecycle = createWindowLifecycle({
+      deliver,
+      quit,
+      getAllWindows: () => (win.isDestroyed() ? [] : [win]),
+    });
+    lifecycle.attachCloseToSave(win);
+    lifecycle.requestQuit({ preventDefault: vi.fn() });
+    win.close();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(win.isDestroyed()).toBe(false);
+    lifecycle.closeListenerReady(win);
+    lifecycle.closeListenerReady(win);
+    expect(deliver).toHaveBeenCalledExactlyOnceWith("shell://close-requested", null, new Set([9]));
+    expect(quit).not.toHaveBeenCalled();
+    lifecycle.closeWindowNow(win);
+    expect(quit).toHaveBeenCalledOnce();
+  });
+
+  it("waits for the new listener when the main document reloads", () => {
+    const win = new FakeWindow(2);
+    const deliver = vi.fn();
+    const lifecycle = createWindowLifecycle({ deliver, getAllWindows: () => [win], quit: vi.fn() });
+    lifecycle.attachCloseToSave(win);
+    lifecycle.closeListenerReady(win);
+    win.webContents.emit("did-navigate");
+    win.close();
+    expect(deliver).not.toHaveBeenCalled();
+    lifecycle.closeListenerReady(win);
+    lifecycle.cancelClose(win);
+    expect(win.isDestroyed()).toBe(false);
+    win.close();
+    expect(deliver).toHaveBeenCalledTimes(2);
+  });
+
   it("never destroys a window while its save decision is pending or refused", () => {
     const deliver = vi.fn();
     const quit = vi.fn();
@@ -70,6 +108,7 @@ describe("Electron window lifecycle", () => {
     });
 
     lifecycle.attachCloseToSave(win);
+    lifecycle.closeListenerReady(win);
     const closeEvent = win.close();
 
     expect(closeEvent.preventDefault).toHaveBeenCalledOnce();
@@ -105,6 +144,7 @@ describe("Electron window lifecycle", () => {
       quit,
     });
     windows.forEach((win) => lifecycle.attachCloseToSave(win));
+    windows.forEach((win) => lifecycle.closeListenerReady(win));
 
     const quitEvent = { preventDefault: vi.fn() };
     lifecycle.requestQuit(quitEvent);
@@ -196,6 +236,7 @@ describe("Electron window lifecycle", () => {
     });
 
     lifecycle.attachCloseToSave(win);
+    lifecycle.closeListenerReady(win);
     win.close();
     expect(deliver).toHaveBeenCalledOnce();
     expect(win.isDestroyed()).toBe(false);

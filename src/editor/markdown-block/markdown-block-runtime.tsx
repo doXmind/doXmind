@@ -1,8 +1,9 @@
 "use client";
 
-import { ChevronDown, ClipboardCopy, Copy, Trash2 } from "lucide-react";
+import { ChevronDown, ClipboardCopy, Copy, Trash2 } from "@/components/icons";
 import {
   type CSSProperties,
+  type ReactElement,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -14,6 +15,7 @@ import {
   useState,
   useId,
 } from "react";
+import { shallow } from "zustand/vanilla/shallow";
 
 import {
   isMarkdownSourceOnlyBlockKind,
@@ -45,6 +47,7 @@ import {
   type MarkdownInlineFormat,
 } from "@/editor/markdown-block/markdown-inline-format";
 import {
+  countMarkdownWords,
   editableMarkdownBlockSource,
   hiddenMarkdownBlockIds,
   isMarkdownFoldable,
@@ -64,7 +67,11 @@ import {
   type MarkdownWikiLinkServices,
 } from "@/editor/markdown-block/markdown-block-row";
 import { projectMarkdownInline } from "@/editor/markdown-block/markdown-inline-projection";
-import { parseWikiEmbedBlock, wikiEmbedIdentity } from "@/editor/markdown-block/wiki-embed";
+import {
+  parseWikiEmbedBlock,
+  wikiEmbedIdentity,
+  wikiFragmentLine,
+} from "@/editor/markdown-block/wiki-embed";
 import {
   markdownSlashCommandCaret,
   markdownSlashCommandSource,
@@ -78,12 +85,15 @@ import { navigateToEditorFile, navigateToWorkspacePage } from "@/lib/editor-navi
 import { eventBus } from "@/lib/events";
 import { buildKnowledgeSourceCatalog, type KnowledgeSourceCatalog } from "@/lib/knowledge-index";
 import { pickNativeSaveLocation } from "@/lib/native-dialog";
+import { listenDesktop } from "@/lib/native-shell";
+import { writeClipboardText } from "@/lib/clipboard";
 import {
   createStorageAdapter,
   type WorkspaceAssetImportInput,
   type WorkspaceAssetImportResult,
   type WorkspaceAssetRead,
 } from "@/lib/storage";
+import { PageConflictBanner } from "@/editor/markdown-block/page-conflict-banner";
 import { notify } from "@/lib/notifications";
 import { storeLogger } from "@/lib/logger";
 import { createPageForContext } from "@/lib/new-page";
@@ -93,6 +103,7 @@ import { useEditorStore } from "@/stores/editor-store";
 import { TRANSIENT_ID_PREFIX, useFileStore, type FileItem } from "@/stores/file-store";
 import { useLayoutStore } from "@/stores/layout-store";
 import { usePageSessionStore, type PageOutlineItem } from "@/stores/page-session-store";
+import { useRecentPages } from "@/stores/recent-pages";
 import { projectWorkspacePageProperties } from "@/lib/workspace-page-catalog";
 
 interface MarkdownBlockRuntimeProps {
@@ -192,9 +203,11 @@ export function MarkdownBlockRuntime({
 }: MarkdownBlockRuntimeProps) {
   const updateFile = useFileStore((state) => state.updateFile);
   const rootPath = useFileStore((state) => state.rootPath);
+  const isRelocating = useFileStore((state) => state.isRelocating);
   const setTransientMarkdown = useFileStore((state) => state.setTransientMarkdown);
   const materializeTransient = useFileStore((state) => state.materializeTransient);
   const lineHeight = useLayoutStore((state) => state.lineHeight);
+  const locale = useLayoutStore((state) => state.locale);
   const autosaveEnabled = useLayoutStore((state) => state.autosaveEnabled);
   const isSearchBarOpen = useLayoutStore((state) => state.isSearchBarOpen);
   const isReplaceOpen = useLayoutStore((state) => state.isReplaceOpen);
@@ -280,7 +293,8 @@ export function MarkdownBlockRuntime({
   const [pendingSelection, setPendingSelection] = useState<MarkdownBlockSelectionRange | null>(
     null
   );
-  const [hasExternalConflict, setHasExternalConflict] = useState(false);
+  const [conflictingBody, setConflictingBody] = useState<string | null>(null);
+  const hasExternalConflict = conflictingBody !== null;
   // Whether a save the user actually asked for has been refused by that conflict. Cmd+S and the
   // shell's flush-before-close both go through `saveCurrentNow`, and while a conflict is pending it
   // returns false — correctly, since writing would clobber one of the two versions. Returning it
@@ -353,7 +367,6 @@ export function MarkdownBlockRuntime({
     width: number;
     height: number;
   } | null>(null);
-  const [blockSelectionAnnouncement, setBlockSelectionAnnouncement] = useState("");
   // The drag image lives in `document.body` because Chromium will not snapshot a detached node, so
   // it has to be torn down explicitly — including when the editor unmounts mid-drag.
   useEffect(
@@ -547,7 +560,11 @@ export function MarkdownBlockRuntime({
         const resolution = resolveWikiLink(useFileStore.getState().files, file.id, target);
         const destination = resolution.page;
         if (destination) {
-          void navigateToEditorFile(destination.id);
+          const fragment = parseWikiEmbedBlock(`![[${target}]]`)?.fragment;
+          void navigateToEditorFile(destination.id).then((opened) => {
+            if (opened && fragment)
+              usePageSessionStore.getState().requestFragment(destination.id, fragment);
+          });
           return;
         }
         if (resolution.status === "ambiguous") {
@@ -564,7 +581,7 @@ export function MarkdownBlockRuntime({
           return;
         }
         void createPageForContext(useFileStore.getState(), name)
-          .then((newId) => navigateToEditorFile(newId))
+          .then((newId) => (newId ? navigateToEditorFile(newId) : false))
           .catch((error) => {
             storeLogger.error("Failed to create a Page from an unresolved Wiki Link", error);
             notify.error(`Could not create "${name}"`);
@@ -577,20 +594,19 @@ export function MarkdownBlockRuntime({
   }, [file.id, storageGeneration]);
 
   const outlineHeadings = useMemo<PageOutlineItem[]>(() => {
-    const headings = snapshot.blocks.flatMap((block) => {
-      if (block.kind !== "heading" || !block.level || block.level > 3) return [];
+    const headings: PageOutlineItem[] = [];
+    for (const block of snapshot.blocks) {
+      if (block.kind !== "heading" || !block.level || block.level > 3) continue;
       const text = editableMarkdownBlockSource(block.raw)
         .replace(/^#{1,6}[ \t]+/, "")
         .trim();
-      return [
-        {
-          id: block.id,
-          level: block.level,
-          text: text || "Untitled",
-          pos: block.from,
-        },
-      ];
-    });
+      headings.push({
+        id: block.id,
+        level: block.level,
+        text: text || "Untitled",
+        pos: block.from,
+      });
+    }
     return headings.length >= 2 ? headings : [];
   }, [snapshot.blocks]);
 
@@ -601,16 +617,18 @@ export function MarkdownBlockRuntime({
   const searchMatches = findResult.matches;
   const selectedBlockIdSet = useMemo(
     () =>
-      new Set(
-        blockSelection
-          ? expandSelectedListSubtrees(
-              snapshot.blocks,
-              selectedBlockIds(snapshot.blocks, blockSelection)
-            )
-          : []
-      ),
+      blockSelection
+        ? new Set(selectedBlockIdsWithSubtrees(snapshot.blocks, blockSelection))
+        : null,
     [blockSelection, snapshot.blocks]
   );
+  const selectedCount = selectedBlockIdSet?.size ?? 0;
+  const blockSelectionAnnouncement =
+    selectedCount === 0
+      ? ""
+      : selectedCount === 1
+        ? "1 block selected"
+        : `${selectedCount} blocks selected`;
 
   useEffect(() => {
     if (!isSearchBarOpen) {
@@ -700,12 +718,19 @@ export function MarkdownBlockRuntime({
   );
 
   useEffect(() => {
-    // The document projection is reset in a later effect on Page switches.
-    // Do not relabel the previous Page's headings with the new Page id during
-    // that intervening commit.
-    if (fileIdRef.current !== file.id) return;
+    // A Page switch has already installed the next document before this
+    // effect runs. Never publish the previous snapshot under its new id.
+    if (snapshot !== documentRef.current.getSnapshot()) return;
     // One outline rail, one Page: the inactive pane would otherwise relabel it with its headings.
     if (!isActivePane) return;
+    const published = usePageSessionStore.getState().outlineSession;
+    // Empty outlines are identical while typing, but a new Page or pane owns a new navigator.
+    if (
+      !outlineHeadings.length &&
+      published?.navigateTo === navigateToOutline &&
+      !published.headings.length
+    )
+      return;
     publishOutline({
       pageId: file.id,
       headings: outlineHeadings,
@@ -714,7 +739,15 @@ export function MarkdownBlockRuntime({
         : null,
       navigateTo: navigateToOutline,
     });
-  }, [activeBlockId, file.id, isActivePane, navigateToOutline, outlineHeadings, publishOutline]);
+  }, [
+    activeBlockId,
+    file.id,
+    isActivePane,
+    navigateToOutline,
+    outlineHeadings,
+    publishOutline,
+    snapshot,
+  ]);
 
   useEffect(
     () => () => {
@@ -779,7 +812,7 @@ export function MarkdownBlockRuntime({
           pendingMarkdownRef.current.delete(pendingKey);
         }
       } catch (error) {
-        if (!transient && isPageRevisionConflict(error)) {
+        if (isCurrentSession() && !transient && isPageRevisionConflict(error)) {
           await useFileStore.getState().loadFileContent(pageId, { force: true });
           if (isCurrentSession()) {
             const state = useFileStore.getState();
@@ -790,7 +823,7 @@ export function MarkdownBlockRuntime({
                 : undefined);
             externalMarkdownRef.current = refreshed?.content ?? "";
             conflictGenerationRef.current += 1;
-            setHasExternalConflict(true);
+            setConflictingBody(externalMarkdownRef.current);
           }
         }
         if (isCurrentSession()) setDirty(true);
@@ -815,7 +848,7 @@ export function MarkdownBlockRuntime({
           conflictGeneration !== conflictGenerationRef.current ||
           (!isTransient && externalMarkdownRef.current !== null)
         ) {
-          setDirty(true);
+          if (sessionGeneration === sessionGenerationRef.current) setDirty(true);
           return false;
         }
         return performMarkdownWrite(markdown, options, sessionGeneration, file.id, isTransient);
@@ -884,8 +917,14 @@ export function MarkdownBlockRuntime({
   );
 
   const apply = useCallback(
-    (command: MarkdownBlockCommand, applySelection = true) =>
-      publish(documentRef.current.apply(command), applySelection),
+    (
+      command: MarkdownBlockCommand,
+      applySelection = true,
+      before?: MarkdownBlockApplyResult["selection"]
+    ) => {
+      if (useFileStore.getState().isRelocating) return;
+      publish(documentRef.current.apply(command, before), applySelection);
+    },
     [publish]
   );
 
@@ -918,7 +957,11 @@ export function MarkdownBlockRuntime({
           notify.error("Save the Page in a workspace before importing images");
           return;
         }
-        const initialBlock = documentRef.current
+        // Block ids repeat across Pages. Only the mounted document that accepted
+        // this paste/drop may receive its result, even after a round trip.
+        const owner = documentRef.current;
+        const isCurrent = () => runtimeRootRef.current !== null && documentRef.current === owner;
+        const initialBlock = owner
           .getSnapshot()
           .blocks.find((candidate) => candidate.id === blockId);
         if (!initialBlock) return;
@@ -934,10 +977,13 @@ export function MarkdownBlockRuntime({
               throw new Error("Local images must be between 1 byte and 20 MiB");
             }
             const bytes = new Uint8Array(await file.arrayBuffer());
+            if (!isCurrent()) return;
             const result = await imageServices.import(rootPath, { name: file.name, bytes });
+            if (!isCurrent()) return;
             const destination = markdownImageDestinationForPage(pagePath, result.path);
             imported.push(`![${markdownImageAlt(file.name)}](${destination})`);
           } catch (error) {
+            if (!isCurrent()) return;
             failure = error;
             break;
           }
@@ -1026,31 +1072,44 @@ export function MarkdownBlockRuntime({
     return () => window.removeEventListener("keydown", handleEditIntent);
   }, [activeBlockId, apply, blockSelection, isSearchBarOpen, isActiveEditor]);
 
-  const undo = useCallback(() => {
-    const before = documentRef.current.getSnapshot().blocks;
-    const next = documentRef.current.undo();
-    setSnapshot(next);
-    setBlockSelection(null);
-    setBlockDropBeforeId(undefined);
-    setActiveBlockId((current) => activeBlockIdAfterHistory(current, before, next.blocks));
-    setPendingSelection(null);
-    setDirty(next.markdown !== lastSavedMarkdownRef.current);
-    scheduleAutosave(next.markdown);
-  }, [scheduleAutosave, setDirty]);
-
-  const redo = useCallback(() => {
-    const before = documentRef.current.getSnapshot().blocks;
-    const next = documentRef.current.redo();
-    setSnapshot(next);
-    setBlockSelection(null);
-    setBlockDropBeforeId(undefined);
-    setActiveBlockId((current) => activeBlockIdAfterHistory(current, before, next.blocks));
-    setPendingSelection(null);
-    setDirty(next.markdown !== lastSavedMarkdownRef.current);
-    scheduleAutosave(next.markdown);
-  }, [scheduleAutosave, setDirty]);
+  const stepHistory = useCallback(
+    (direction: "undo" | "redo") => {
+      if (useFileStore.getState().isRelocating) return;
+      const page = documentRef.current;
+      const before = page.getSnapshot();
+      const selection = direction === "undo" ? page.undoPasteSelection : null;
+      const target = direction === "redo" ? page.redoPasteTarget : undefined;
+      const caret = direction === "undo" ? page.undoCaret : page.redoCaret;
+      const next = page[direction]();
+      if (before.revision === next.revision) return;
+      setBlockDropBeforeId(undefined);
+      publish({ snapshot: next, selection: caret });
+      if (caret) return;
+      setBlockSelection(selection);
+      setActiveBlockId((current) =>
+        selection
+          ? null
+          : (target ?? activeBlockIdAfterHistory(current, before.blocks, next.blocks))
+      );
+      const pasted = target ? next.blocks.find((block) => block.id === target) : null;
+      if (pasted?.editable) {
+        const end = normalizeEditorLineEndings(
+          createBlockEditingProjection(pasted).editorText
+        ).length;
+        setPendingSelection({ blockId: pasted.id, anchor: end, head: end });
+      } else {
+        setPendingSelection(null);
+      }
+    },
+    [publish]
+  );
+  const undo = useCallback(() => stepHistory("undo"), [stepHistory]);
+  const redo = useCallback(() => stepHistory("redo"), [stepHistory]);
 
   const saveCurrentNow = useCallback(async () => {
+    // A live candidate only exists in the input. Saving the current Markdown
+    // must not authorize a tab switch or close that would discard it.
+    if (composingBlockIdRef.current !== null) return false;
     debouncedSave.cancel();
     if (!isTransient && externalMarkdownRef.current !== null) {
       // Still refused — writing here would silently pick a winner. What changes is that the refusal
@@ -1073,7 +1132,8 @@ export function MarkdownBlockRuntime({
     conflictGenerationRef.current += 1;
     sessionGenerationRef.current += 1;
     setDirty(false);
-  }, [debouncedSave, setDirty]);
+    setSaving(false);
+  }, [debouncedSave, setDirty, setSaving]);
 
   useEffect(() => {
     if (isActivePane) useEditorRefStore.getState().setActiveEditor(editorInstanceId);
@@ -1102,6 +1162,11 @@ export function MarkdownBlockRuntime({
     registerEditor(editorInstanceId, {
       fileId: file.id,
       requestSave: saveCurrentNow,
+      hasPendingChanges: () =>
+        composingBlockIdRef.current !== null ||
+        pendingMarkdownRef.current.size > 0 ||
+        externalMarkdownRef.current !== null ||
+        documentRef.current.getSnapshot().markdown !== lastSavedMarkdownRef.current,
       requestUndo: undo,
       requestRedo: redo,
       requestFoldAll: foldAll,
@@ -1132,11 +1197,15 @@ export function MarkdownBlockRuntime({
     return () => window.removeEventListener("keydown", handleSave);
   }, [saveCurrentNow, isActiveEditor]);
 
-  useEffect(() => {
+  // The same editor hosts successive Pages. Replace its body before the
+  // browser can paint the new tab over the last Page's editable rows.
+  useLayoutEffect(() => {
     const markdown = file.content;
     if (fileIdRef.current === file.id) {
       if (
-        markdown === lastSavedMarkdownRef.current ||
+        // A disk undo can restore the last saved text while the comparison still shows a
+        // different revision. Keep the reload action pointed at the most recent disk body.
+        (markdown === lastSavedMarkdownRef.current && externalMarkdownRef.current === null) ||
         pendingMarkdownRef.current.has(markdownPendingKey(file.id, markdown))
       ) {
         return;
@@ -1146,7 +1215,7 @@ export function MarkdownBlockRuntime({
       if (markdown === localMarkdown) {
         lastSavedMarkdownRef.current = markdown;
         externalMarkdownRef.current = null;
-        setHasExternalConflict(false);
+        setConflictingBody(null);
         setDirty(false);
         return;
       }
@@ -1154,11 +1223,13 @@ export function MarkdownBlockRuntime({
       if (localMarkdown !== lastSavedMarkdownRef.current) {
         externalMarkdownRef.current = markdown;
         conflictGenerationRef.current += 1;
-        setHasExternalConflict(true);
+        setConflictingBody(externalMarkdownRef.current);
         setDirty(true);
         return;
       }
 
+      // Undo can leave a save of the old baseline pending even though the Page is clean.
+      debouncedSave.cancel();
       conflictGenerationRef.current += 1;
       documentRef.current = MarkdownBlockDocument.fromMarkdown(markdown);
       const next = documentRef.current.getSnapshot();
@@ -1168,13 +1239,15 @@ export function MarkdownBlockRuntime({
       setActiveBlockId(null);
       setBlockSelection(null);
       setPendingSelection(null);
-      setHasExternalConflict(false);
+      setConflictingBody(null);
       setDirty(false);
       return;
     }
 
     debouncedSave.flush();
     discardRequestedRef.current = false;
+    composingBlockIdRef.current = null;
+    compositionHasHistoryRef.current = false;
     conflictGenerationRef.current += 1;
     documentRef.current = MarkdownBlockDocument.fromMarkdown(markdown);
     const next = documentRef.current.getSnapshot();
@@ -1182,10 +1255,11 @@ export function MarkdownBlockRuntime({
     lastSavedMarkdownRef.current = markdown;
     externalMarkdownRef.current = null;
     setSnapshot(next);
+    setFoldedBlockIds(new Set());
     setActiveBlockId(file.id.startsWith(TRANSIENT_ID_PREFIX) ? (next.blocks[0]?.id ?? null) : null);
     setBlockSelection(null);
     setPendingSelection(null);
-    setHasExternalConflict(false);
+    setConflictingBody(null);
     setDirty(false);
     setSaving(false);
   }, [debouncedSave, file.content, file.id, setDirty, setSaving]);
@@ -1198,23 +1272,116 @@ export function MarkdownBlockRuntime({
     [debouncedSave]
   );
 
-  // A search result asks for a body line; the caret has to land in whichever Block spans it.
+  // Only opening a Page can add it to history. Blur and unmount after Clear Recents
+  // may still fire for a mounted field, but must not recreate the removed location.
+  const recentPath = isActivePane && !isTransient ? file.storageHandle?.relPath : undefined;
+  useEffect(() => {
+    if (rootPath && recentPath && useFileStore.getState().openTarget === "folder") {
+      useRecentPages.getState().remember(rootPath, recentPath);
+    }
+  }, [file.id, recentPath, rootPath]);
+
+  // Capture the outgoing document and field together. A sidebar press can detach the field
+  // before blur fires, and the next Page may reuse the same Block id.
+  const previousPage = useRef(file.id);
+  const activeCaret = useRef<(() => number) | null>(null);
+  useEffect(() => {
+    const changedPage = previousPage.current !== file.id;
+    previousPage.current = file.id;
+    if (
+      changedPage ||
+      !activeBlockId ||
+      !rootPath ||
+      !recentPath ||
+      useFileStore.getState().openTarget !== "folder"
+    )
+      return;
+    const page = documentRef.current;
+    const field = runtimeRootRef.current?.querySelector<HTMLElement>(
+      "[data-native-block-edit-surface], textarea[data-native-block-editor]"
+    );
+    const inlineHead = activeCaret.current;
+    const rememberCaret = () => {
+      const { pages, remember } = useRecentPages.getState();
+      if (!pages.some((item) => item.root === rootPath && item.path === recentPath)) return;
+      const { blocks, markdown } = page.getSnapshot();
+      const block = blocks.find((item) => item.id === activeBlockId);
+      if (!block) return;
+      // The same Block can switch surfaces in place, e.g. when typing **bold**.
+      const textarea =
+        field instanceof HTMLTextAreaElement ? field : field?.querySelector("textarea");
+      const head = textarea
+        ? textarea.selectionDirection === "backward"
+          ? textarea.selectionStart
+          : textarea.selectionEnd
+        : field
+          ? inlineHead?.()
+          : undefined;
+      const offset = head === undefined ? 0 : blockSourceOffsetForEditorOffset(block, head);
+      const lines = markdown.slice(0, block.from + offset).split(/\r\n|\n|\r/);
+      remember(
+        rootPath,
+        recentPath,
+        lines.length,
+        head === undefined ? undefined : lines.at(-1)?.length
+      );
+    };
+    rememberCaret();
+    if (!field) return;
+    field.addEventListener("blur", rememberCaret, true);
+    window.addEventListener("pagehide", rememberCaret);
+    const stop = listenDesktop("shell://close-requested", rememberCaret);
+    return () => {
+      stop();
+      window.removeEventListener("pagehide", rememberCaret);
+      field.removeEventListener("blur", rememberCaret, true);
+      rememberCaret();
+    };
+  }, [activeBlockId, file.id, recentPath, rootPath]);
+
+  // Resolve fragments on the mounted Page, after loading the latest disk revision.
   useEffect(() => {
     if (!revealRequest || revealRequest.pageId !== file.id) return;
     // The same Page can be open in both panes. Only the one the user is navigating consumes the
     // request; the other would swallow it and clear it before the active pane ever saw it.
     if (!isActiveEditor()) return;
+    if (
+      "expectedRevision" in revealRequest &&
+      revealRequest.expectedRevision &&
+      revealRequest.expectedRevision !== file.sourceRevision
+    ) {
+      clearReveal();
+      notify.error(
+        useLayoutStore.getState().locale === "zh"
+          ? "跳转期间来源已变化，已取消定位。"
+          : "The source changed while opening. The previous location was discarded."
+      );
+      return;
+    }
     // `documentRef`, not `snapshot`: opening a different Page from a search result runs this on the
     // commit where the store's file has changed but the snapshot state has not caught up yet.
-    const blocks = documentRef.current.getSnapshot().blocks;
-    const target = markdownBlockIdAtLine(blocks, revealRequest.line);
+    const { blocks, markdown } = documentRef.current.getSnapshot();
+    const line =
+      "fragment" in revealRequest
+        ? wikiFragmentLine(markdown, revealRequest.fragment)
+        : revealRequest.line;
     clearReveal();
+    if (line === null) {
+      notify.error(
+        useLayoutStore.getState().locale === "zh"
+          ? "找不到唯一的标题或块标识。"
+          : "Could not find a unique heading or block ID."
+      );
+      return;
+    }
+    const column = "column" in revealRequest ? revealRequest.column : undefined;
+    const target = markdownSelectionAtLine(blocks, line, column);
     if (!target) return;
-    setActiveBlockId(target);
+    setActiveBlockId(target.blockId);
     setBlockSelection(null);
-    setPendingSelection({ blockId: target, anchor: 0, head: 0 });
+    setPendingSelection(target);
     // `revealRequest.token` is in the deps so two clicks on the same line both land.
-  }, [revealRequest, file.id, clearReveal, isActiveEditor]);
+  }, [revealRequest, file.id, file.sourceRevision, clearReveal, isActiveEditor, isActivePane]);
 
   const moveBlock = useCallback(
     (blockId: string, direction: -1 | 1): boolean => {
@@ -1323,7 +1490,8 @@ export function MarkdownBlockRuntime({
       if (!next?.editable) return;
       // Forward Delete at the end of a Block is backward merge measured from the *next* Block, so
       // both directions share one command and one undo entry.
-      apply({ type: "mergeBackward", blockId: next.id });
+      const end = editableMarkdownBlockSource(blocks[index].raw).length;
+      apply({ type: "mergeBackward", blockId: next.id }, true, { blockId, anchor: end, head: end });
     },
     [apply]
   );
@@ -1477,18 +1645,6 @@ export function MarkdownBlockRuntime({
     return () => document.removeEventListener("pointerdown", releaseCaret, true);
   }, []);
 
-  useEffect(() => {
-    if (!blockSelection) {
-      setBlockSelectionAnnouncement("");
-      return;
-    }
-    const count = selectedBlockIdsWithSubtrees(
-      documentRef.current.getSnapshot().blocks,
-      blockSelection
-    ).length;
-    setBlockSelectionAnnouncement(count === 1 ? "1 block selected" : `${count} blocks selected`);
-  }, [blockSelection, snapshot.revision]);
-
   /**
    * Where to float the Block-selection toolbar: above the union of the selected rows.
    *
@@ -1500,39 +1656,6 @@ export function MarkdownBlockRuntime({
     left: number;
     count: number;
   } | null>(null);
-
-  // Every row's accessible name, written straight to the DOM.
-  //
-  // The name ends in the Block's ordinal ("Text, block 5 of 200"), which is how a screen reader
-  // reading the Page in browse mode knows where it is. That ordinal changes on *every* row the
-  // moment a Block is inserted or removed, so passing it as a prop invalidated `sameRowProps` for
-  // all N rows and made each one rebuild its editing projection and inline parse: one Enter on a
-  // 600-Block Page re-rendered 601 rows. Writing the attribute here costs N `setAttribute` calls
-  // and no React render at all — `aria-label` takes no part in style or layout, and Chrome only
-  // materialises the accessibility tree once an assistive technology attaches.
-  //
-  // This is the sole writer. `MarkdownBlockRow` deliberately renders no `aria-label`, so React
-  // never clobbers what this sets when a row re-renders for an unrelated reason.
-  // The effect runs on every commit, because `snapshot.blocks` is a fresh array per keystroke, so
-  // each name is compared before it is written: typing changes a Block's text but not its name, and
-  // an unchanged name must not cost a DOM write. `getAttribute` is a string lookup — no style, no
-  // layout — which leaves a keystroke writing nothing at all and a split writing only the names
-  // that actually moved.
-  useLayoutEffect(() => {
-    const host = documentElementRef.current;
-    if (!host) return;
-    const rows = host.querySelectorAll<HTMLElement>(":scope > [data-native-block-row]");
-    // Folded rows are unmounted, so this has to enumerate what is on screen: pairing against the
-    // whole document would name every row after the wrong Block from the first fold onwards.
-    const visible = snapshot.blocks.filter((block) => !hiddenBlocks.has(block.id));
-    const count = visible.length;
-    visible.forEach((block, index) => {
-      const row = rows[index];
-      if (!row) return;
-      const name = `${blockTypeLabel(block)}, block ${index + 1} of ${count}`;
-      if (row.getAttribute("aria-label") !== name) row.setAttribute("aria-label", name);
-    });
-  }, [snapshot.blocks, hiddenBlocks]);
 
   // A caret can arrive inside a folded range — a search result, a Wiki Link, an undo — and a
   // Block with no row cannot be edited or even seen. Opening the anchors that hide it is the only
@@ -1554,22 +1677,20 @@ export function MarkdownBlockRuntime({
   // be read, and reading layout from a render pass is how you get a frame of stale geometry.
   useEffect(() => {
     const host = documentElementRef.current;
-    if (!blockSelection || marqueeRect || !host || typeof CSS === "undefined") {
-      setBlockSelectionToolbar(null);
-      return;
-    }
-    const ids = selectedBlockIdsWithSubtrees(
-      documentRef.current.getSnapshot().blocks,
-      blockSelection
-    );
-    if (ids.length < 2) {
+    if (
+      !selectedBlockIdSet ||
+      selectedBlockIdSet.size < 2 ||
+      marqueeRect ||
+      !host ||
+      typeof CSS === "undefined"
+    ) {
       setBlockSelectionToolbar(null);
       return;
     }
     let top = Number.POSITIVE_INFINITY;
     let left = Number.POSITIVE_INFINITY;
     let right = Number.NEGATIVE_INFINITY;
-    for (const id of ids) {
+    for (const id of selectedBlockIdSet) {
       const rect = host
         .querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`)
         ?.getBoundingClientRect();
@@ -1580,15 +1701,22 @@ export function MarkdownBlockRuntime({
     }
     setBlockSelectionToolbar(
       Number.isFinite(top) && Number.isFinite(left)
-        ? { top, left: (left + right) / 2, count: ids.length }
+        ? { top, left: (left + right) / 2, count: selectedBlockIdSet.size }
         : null
     );
-    // `snapshot.revision` keeps the measurement fresh after a bulk command reflows the rows.
-  }, [blockSelection, marqueeRect, snapshot.revision]);
+  }, [selectedBlockIdSet, marqueeRect]);
 
   const applyBlockSelectionCommand = useCallback(
     (command: MarkdownBlockCommand, selectedLength = 1) => {
       const result = documentRef.current.apply(command);
+      if (command.type === "moveBlocks" && !result.selection) {
+        // A refused move leaves the selection intact. Return focus from the grip so the
+        // next key acts on that selection even though its row index did not change.
+        documentElementRef.current
+          ?.querySelector<HTMLElement>('[data-native-block-row][data-block-selected][tabindex="0"]')
+          ?.focus({ preventScroll: true });
+        return;
+      }
       publish(result, false);
       const focusId = result.selection?.blockId ?? result.snapshot.blocks[0]?.id;
       setActiveBlockId(null);
@@ -2360,20 +2488,29 @@ export function MarkdownBlockRuntime({
       const currentSource = editableMarkdownBlockSource(current.raw);
       const projection = createBlockEditingProjection(current);
       const nextSource = editableMarkdownBlockSource(projection.toSource(source));
+      const head = options?.caret ?? activeCaret.current?.();
       const patch = minimalEditorPatch(
         currentSource,
         nextSource,
-        preferredSourceLineEnding(current.raw, latest.markdown)
+        preferredSourceLineEnding(current.raw, latest.markdown),
+        head === undefined ||
+          current.kind === "blockquote" ||
+          isMarkdownSourceOnlyBlockKind(current.kind)
+          ? undefined
+          : projection.sourcePrefix.length + head
       );
       if (!patch) return;
       const composing = composingBlockIdRef.current === blockId;
-      const result = documentRef.current.apply({
-        type: "replaceText",
-        blockId,
-        range: { from: patch.from, to: patch.to },
-        text: patch.text,
-        recordHistory: !composing || !compositionHasHistoryRef.current,
-      });
+      const result = documentRef.current.apply(
+        {
+          type: "replaceText",
+          blockId,
+          range: { from: patch.from, to: patch.to },
+          text: patch.text,
+          recordHistory: !composing || !compositionHasHistoryRef.current,
+        },
+        { blockId, anchor: patch.to, head: patch.to }
+      );
       // A text edit leaves the caret to the surface that produced it — that is what makes ordinary
       // typing cost no selection round-trip at all.
       //
@@ -2511,23 +2648,25 @@ export function MarkdownBlockRuntime({
   );
 
   const handleSplit = useCallback(
-    (blockId: string, from: number, to: number) => {
+    (blockId: string, anchor: number, head: number) => {
       const current = documentRef.current
         .getSnapshot()
         .blocks.find((candidate) => candidate.id === blockId);
       if (!current) return;
-      apply({
-        type: "split",
+      const a = blockSourceOffsetForEditorOffset(current, anchor);
+      const b = blockSourceOffsetForEditorOffset(current, head);
+      apply({ type: "split", blockId, at: Math.min(a, b), to: Math.max(a, b) }, true, {
         blockId,
-        at: blockSourceOffsetForEditorOffset(current, from),
-        to: blockSourceOffsetForEditorOffset(current, to),
+        anchor: a,
+        head: b,
       });
     },
     [apply]
   );
 
   const handleMergeBackward = useCallback(
-    (blockId: string) => apply({ type: "mergeBackward", blockId }),
+    (blockId: string) =>
+      apply({ type: "mergeBackward", blockId }, true, { blockId, anchor: 0, head: 0 }),
     [apply]
   );
 
@@ -2581,7 +2720,7 @@ export function MarkdownBlockRuntime({
       setPendingSelection({ blockId, anchor: source.length, head: source.length });
     }
     try {
-      await navigator.clipboard.writeText(markdown);
+      await writeClipboardText(markdown);
     } catch {
       notify.error("Could not copy Markdown");
     }
@@ -2789,10 +2928,20 @@ export function MarkdownBlockRuntime({
     [publish]
   );
 
+  // In an editable run an ordinary click places the caret. Modified activation
+  // may navigate to an existing Page, but editing an unfinished link must never create one.
+  const followInlineLink = (element: Element | null, event: React.SyntheticEvent) => {
+    const link = element?.closest<HTMLElement>("[data-markdown-inline-wiki]");
+    const target = link?.dataset.markdownInlineWiki;
+    if (!target || !resolveWikiLinkTarget(useFileStore.getState().files, file.id, target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    wikiLinkServices.open(target);
+  };
+
   const pageFrameStyle = {
     "--editor-outline-gutter": `${reservedRightInset}px`,
   } as CSSProperties;
-  const wordCount = countWords(snapshot.markdown);
   const currentSearchMatch = searchMatches[currentSearchIndex];
   // Derived from the match itself. Requiring `pendingSelection` to still equal it meant the
   // highlight vanished the moment the selection was consumed — which is immediately — so the
@@ -2812,7 +2961,7 @@ export function MarkdownBlockRuntime({
     setActiveBlockId(null);
     setBlockSelection(null);
     setPendingSelection(null);
-    setHasExternalConflict(false);
+    setConflictingBody(null);
     setDirty(false);
   };
 
@@ -2826,9 +2975,11 @@ export function MarkdownBlockRuntime({
    */
   const keepLocalMarkdown = () => {
     if (externalMarkdownRef.current === null) return;
+    // Undo can return the draft to the old baseline while the disk still holds a newer body.
+    lastSavedMarkdownRef.current = externalMarkdownRef.current;
     externalMarkdownRef.current = null;
     conflictGenerationRef.current += 1;
-    setHasExternalConflict(false);
+    setConflictingBody(null);
     // A write that conflicts again raises the banner again, which is the right answer: the file
     // moved under us a second time and neither version may be picked without being asked.
     void saveCurrentNow().catch(() => undefined);
@@ -2878,9 +3029,146 @@ export function MarkdownBlockRuntime({
     setCurrentSearchIndex(0);
   };
 
+  // A text edit shifts the source spans below it. The rows there still have identical
+  // props, so reuse the elements themselves instead of reconstructing and comparing every
+  // handler on every row. Commit the cache only after React accepts this render.
+  const sharedProps = {
+    autoFocusEditor: !isSearchBarOpen,
+    onActivate: handleActivate,
+    onSelectBlock: handleSelectBlock,
+    onBlockSelectionKeyDown: handleBlockSelectionKeyDown,
+    onExtendSelectionToBlock: extendSelectionToBlock,
+    onChange: handleChange,
+    onPaste: handlePaste,
+    onApplyInlineFormat: handleApplyInlineFormat,
+    onEditLink: handleEditLink,
+    onSelectCellRange: handleSelectCellRange,
+    onImportImages: importImages,
+    onCompositionStart: handleCompositionStart,
+    onCompositionEnd: handleCompositionEnd,
+    onSplit: handleSplit,
+    onMergeBackward: handleMergeBackward,
+    onMergeForward: mergeForward,
+    onSetCodeLanguage: setCodeLanguage,
+    onInsertAfter: handleInsertAfter,
+    onCopyMarkdown: handleCopyBlockMarkdown,
+    onDuplicate: handleDuplicateBlock,
+    onDelete: handleDeleteBlock,
+    onSetTaskChecked: handleSetTaskChecked,
+    onMove: handleMoveBlock,
+    onIndent: handleIndent,
+    onToggleFold: toggleFold,
+    onSuggestWikiLinks: suggestWikiLinks,
+    onInsertWikiLink: handleInsertWikiLink,
+    onNavigate: navigateBlock,
+    onSetKind: setBlockKind,
+    onUndo: undo,
+    onRedo: redo,
+    onDragStart: startBlockDrag,
+    onDragEnd: clearBlockDrag,
+    onRunSlashCommand: handleRunSlashCommand,
+    wikiEmbedContext,
+    collectionContext,
+    imageContext,
+  };
+  const rowState = {
+    ...sharedProps,
+    activeBlockId,
+    blockSelection,
+    pendingSelection,
+    searchHighlight,
+    foldedBlockIds,
+  };
+  const lastRows = useRef<{
+    state: typeof rowState;
+    blocks: typeof snapshot.blocks;
+    wordCounts: number[];
+    rows: (ReactElement | null)[];
+  } | null>(null);
+  const previous = lastRows.current;
+  const reuseRows =
+    previous &&
+    shallow(previous.state, rowState) &&
+    sameParagraphLayout(previous.blocks, snapshot.blocks);
+  // Source blocks meet at line boundaries, so the whole Page count is additive.
+  // Include folded rows and retain counts only for the previous committed snapshot.
+  const wordCounts: number[] = [];
+  const rows = snapshot.blocks.map((block, index) => {
+    const unchanged = previous?.blocks[index]?.raw === block.raw;
+    wordCounts.push(unchanged ? previous.wordCounts[index] : countMarkdownWords(block.raw));
+    // An explicit discard can bypass compositionend. Detach just that row
+    // before the next Page can inherit its local candidate under the same id.
+    if (fileIdRef.current !== file.id && composingBlockIdRef.current === block.id) return null;
+    if (reuseRows && unchanged) return previous.rows[index];
+    // Unmounted, not hidden: row spacing is an adjacent-sibling rule, so a
+    // `display: none` row would still separate the two rows around it.
+    if (hiddenBlocks.has(block.id)) return null;
+    const active = activeBlockId === block.id;
+    const keyboardEntry = !activeBlockId && !blockSelection && index === 0;
+    return (
+      <MarkdownBlockRow
+        key={block.id}
+        {...sharedProps}
+        block={block}
+        listOrdinal={listOrdinals.get(block.id)}
+        canMoveUp={index > 0}
+        canMoveDown={index < snapshot.blocks.length - 1}
+        active={active}
+        caretReader={active ? activeCaret : undefined}
+        searchHighlight={searchHighlight?.blockId === block.id ? searchHighlight : undefined}
+        keyboardEntry={keyboardEntry}
+        blockSelected={selectedBlockIdSet?.has(block.id) ?? false}
+        selectionFocusIndex={blockSelection?.focusId === block.id ? index : undefined}
+        selection={pendingSelection?.blockId === block.id ? pendingSelection : undefined}
+        foldState={
+          isMarkdownFoldable(snapshot.blocks, index)
+            ? foldedBlockIds.has(block.id)
+              ? "folded"
+              : "unfolded"
+            : "none"
+        }
+      />
+    );
+  });
+  const wordCount = wordCounts.reduce((sum, count) => sum + count, 0);
+  useLayoutEffect(() => {
+    lastRows.current = { state: rowState, blocks: snapshot.blocks, wordCounts, rows };
+  });
+
+  // Every row's accessible name, written straight to the DOM.
+  //
+  // The name ends in the Block's ordinal ("Text, block 5 of 200"), which is how a screen reader
+  // reading the Page in browse mode knows where it is. That ordinal changes on *every* row the
+  // moment a Block is inserted or removed, so passing it as a prop invalidated `sameRowProps` for
+  // all N rows and made each one rebuild its editing projection and inline parse: one Enter on a
+  // 600-Block Page re-rendered 601 rows. Writing the attribute here costs N `setAttribute` calls
+  // and no React render at all — `aria-label` takes no part in style or layout, and Chrome only
+  // materialises the accessibility tree once an assistive technology attaches.
+  //
+  // This is the sole writer. `MarkdownBlockRow` deliberately renders no `aria-label`, so React
+  // never clobbers what this sets when a row re-renders for an unrelated reason.
+  useLayoutEffect(() => {
+    if (reuseRows) return;
+    const host = documentElementRef.current;
+    if (!host) return;
+    const rows = host.querySelectorAll<HTMLElement>(":scope > [data-native-block-row]");
+    // Folded rows are unmounted, so this has to enumerate what is on screen: pairing against the
+    // whole document would name every row after the wrong Block from the first fold onwards.
+    const visible = snapshot.blocks.filter((block) => !hiddenBlocks.has(block.id));
+    const count = visible.length;
+    visible.forEach((block, index) => {
+      const row = rows[index];
+      if (!row) return;
+      const name = `${blockTypeLabel(block)}, block ${index + 1} of ${count}`;
+      if (row.getAttribute("aria-label") !== name) row.setAttribute("aria-label", name);
+    });
+  }, [snapshot.blocks, hiddenBlocks, reuseRows]);
+
   return (
     <div
       ref={runtimeRootRef}
+      inert={isRelocating}
+      aria-busy={isRelocating}
       className="relative flex h-full min-h-0 flex-col"
       data-testid="markdown-block-runtime"
       data-native-markdown-runtime
@@ -3053,35 +3341,15 @@ export function MarkdownBlockRuntime({
       >
         <div aria-hidden data-native-editor-chrome className="h-11 shrink-0" />
         {hasExternalConflict ? (
-          <div
-            role="alert"
-            data-native-editor-chrome
-            className="sticky top-12 z-30 flex items-center justify-between gap-3 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm"
-          >
-            <span>
-              {saveBlockedByConflict
-                ? "This Page changed outside doXmind. Saving — and closing the window — stays blocked until you choose which version to keep."
-                : "This Page changed outside doXmind. Saving is paused to protect both versions."}
-            </span>
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                title="Replace what is in the editor with the file as it is on disk. Your unsaved edits are lost."
-                className="shrink-0 rounded border px-2 py-1 text-xs hover:bg-muted"
-                onClick={reloadExternalMarkdown}
-              >
-                Reload disk version
-              </button>
-              <button
-                type="button"
-                title="Write what is in the editor over the file. The change made outside doXmind is lost."
-                className="shrink-0 rounded border px-2 py-1 text-xs hover:bg-muted"
-                onClick={keepLocalMarkdown}
-              >
-                Keep my version
-              </button>
-            </div>
-          </div>
+          <PageConflictBanner
+            key={file.id}
+            name={file.name}
+            draft={snapshot.markdown}
+            disk={conflictingBody}
+            blocked={saveBlockedByConflict}
+            reload={reloadExternalMarkdown}
+            keep={keepLocalMarkdown}
+          />
         ) : null}
         <div
           className={`editor-page-frame relative ${
@@ -3101,6 +3369,39 @@ export function MarkdownBlockRuntime({
             // Read by the PDF export guard and by print.css, which must resolve to one Page.
             data-pane-active={isActivePane ? "true" : "false"}
             data-revision={snapshot.revision}
+            onClick={(event) => {
+              if (
+                (event.metaKey || event.ctrlKey) &&
+                !event.altKey &&
+                !event.shiftKey &&
+                event.target instanceof Element &&
+                !event.defaultPrevented
+              )
+                followInlineLink(event.target, event);
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.key !== "Enter" ||
+                !(event.metaKey || event.ctrlKey) ||
+                event.altKey ||
+                event.shiftKey ||
+                event.defaultPrevented ||
+                event.repeat ||
+                event.nativeEvent.isComposing ||
+                event.keyCode === 229
+              )
+                return;
+              const selection = window.getSelection();
+              const node = selection?.focusNode;
+              if (
+                !node ||
+                !selection.isCollapsed ||
+                !(event.target instanceof Element) ||
+                !event.target.contains(node)
+              )
+                return;
+              followInlineLink(node instanceof Element ? node : node.parentElement, event);
+            }}
             onCopy={(event) => {
               if (!blockSelection) return;
               const selectedIds = new Set(
@@ -3142,6 +3443,7 @@ export function MarkdownBlockRuntime({
               apply({
                 type: "replaceBlocks",
                 blockIds,
+                pasteSelection: blockSelection,
                 markdown: normalizeEditorLineEndings(markdown).replace(/\n/g, lineEnding),
               });
             }}
@@ -3159,18 +3461,12 @@ export function MarkdownBlockRuntime({
                   const ids = new Set(
                     blockSelection ? selectedBlockIdsWithSubtrees(blocks, blockSelection) : []
                   );
-                  // Told, not swallowed. The write can be refused outright — the desktop shell hands
-                  // the renderer no clipboard permission — and this call site had no rejection
-                  // handler, so the button was indistinguishable from a successful copy and the
-                  // user's next paste delivered whatever was on the clipboard before.
-                  void navigator.clipboard
-                    ?.writeText(
-                      blocks
-                        .filter((block) => ids.has(block.id))
-                        .map((block) => block.raw)
-                        .join("")
-                    )
-                    .catch(() => notify.error("Could not copy Markdown"));
+                  void writeClipboardText(
+                    blocks
+                      .filter((block) => ids.has(block.id))
+                      .map((block) => block.raw)
+                      .join("")
+                  ).catch(() => notify.error("Could not copy Markdown"));
                 }}
                 onDuplicate={() => {
                   const blockIds = blockSelection
@@ -3224,77 +3520,7 @@ export function MarkdownBlockRuntime({
               {blockSelectionAnnouncement}
             </span>
             <MarkdownWikiLinkContext.Provider value={wikiLinkServices}>
-              {snapshot.blocks.map((block, index) => {
-                // Unmounted, not hidden: row spacing is an adjacent-sibling rule, so a
-                // `display: none` row would still separate the two rows around it.
-                if (hiddenBlocks.has(block.id)) return null;
-                const active = activeBlockId === block.id;
-                const keyboardEntry = !activeBlockId && !blockSelection && index === 0;
-                const blockSelectionFocus = blockSelection?.focusId === block.id;
-                return (
-                  <MarkdownBlockRow
-                    key={block.id}
-                    block={block}
-                    listOrdinal={listOrdinals.get(block.id)}
-                    canMoveUp={index > 0}
-                    canMoveDown={index < snapshot.blocks.length - 1}
-                    active={active}
-                    autoFocusEditor={!isSearchBarOpen}
-                    searchHighlight={
-                      searchHighlight?.blockId === block.id ? searchHighlight : undefined
-                    }
-                    keyboardEntry={keyboardEntry}
-                    blockSelected={selectedBlockIdSet.has(block.id)}
-                    blockSelectionFocus={blockSelectionFocus}
-                    selection={
-                      pendingSelection?.blockId === block.id ? pendingSelection : undefined
-                    }
-                    onActivate={handleActivate}
-                    onSelectBlock={handleSelectBlock}
-                    onBlockSelectionKeyDown={handleBlockSelectionKeyDown}
-                    onExtendSelectionToBlock={extendSelectionToBlock}
-                    onChange={handleChange}
-                    onPaste={handlePaste}
-                    onApplyInlineFormat={handleApplyInlineFormat}
-                    onEditLink={handleEditLink}
-                    onSelectCellRange={handleSelectCellRange}
-                    onImportImages={importImages}
-                    onCompositionStart={handleCompositionStart}
-                    onCompositionEnd={handleCompositionEnd}
-                    onSplit={handleSplit}
-                    onMergeBackward={handleMergeBackward}
-                    onMergeForward={mergeForward}
-                    onSetCodeLanguage={setCodeLanguage}
-                    onInsertAfter={handleInsertAfter}
-                    onCopyMarkdown={handleCopyBlockMarkdown}
-                    onDuplicate={handleDuplicateBlock}
-                    onDelete={handleDeleteBlock}
-                    onSetTaskChecked={handleSetTaskChecked}
-                    onMove={handleMoveBlock}
-                    onIndent={handleIndent}
-                    foldState={
-                      isMarkdownFoldable(snapshot.blocks, index)
-                        ? foldedBlockIds.has(block.id)
-                          ? "folded"
-                          : "unfolded"
-                        : "none"
-                    }
-                    onToggleFold={toggleFold}
-                    onSuggestWikiLinks={suggestWikiLinks}
-                    onInsertWikiLink={handleInsertWikiLink}
-                    onNavigate={navigateBlock}
-                    onSetKind={setBlockKind}
-                    onUndo={undo}
-                    onRedo={redo}
-                    onDragStart={startBlockDrag}
-                    onDragEnd={clearBlockDrag}
-                    onRunSlashCommand={handleRunSlashCommand}
-                    wikiEmbedContext={wikiEmbedContext}
-                    collectionContext={collectionContext}
-                    imageContext={imageContext}
-                  />
-                );
-              })}
+              {rows}
             </MarkdownWikiLinkContext.Provider>
             <div
               aria-hidden
@@ -3321,23 +3547,10 @@ export function MarkdownBlockRuntime({
         // needs separating from one.
         className="flex h-8 shrink-0 items-center justify-end px-4 text-xs text-muted-foreground"
       >
-        {wordCount} {wordCount === 1 ? "word" : "words"}
+        {wordCount} {locale === "zh" ? "字" : wordCount === 1 ? "word" : "words"}
       </div>
     </div>
   );
-}
-
-function countWords(markdown: string): number {
-  const text = markdown.replace(/^#{1,6}\s+/gm, "").trim();
-  if (!text) return 0;
-  const cjk = text.match(
-    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu
-  );
-  const words = text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) ?? [];
-  const nonCjkWords = words.filter(
-    (word) => !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(word)
-  );
-  return (cjk?.length ?? 0) + nonCjkWords.length;
 }
 
 function selectedBlockIds(
@@ -3674,21 +3887,61 @@ function BlockSelectionToolbar({
   );
 }
 
-/**
- * The Block containing 1-based body `line`, or null.
- *
- * Block spans are byte offsets into the same Markdown the line number was counted over, so the
- * mapping is a line-ending count rather than anything the projection has to be asked about.
- */
-function markdownBlockIdAtLine(blocks: readonly MarkdownBlockView[], line: number): string | null {
+// Only paragraph text may differ. List ordinals, fold ranges and accessible names
+// can all depend on neighboring Blocks, so structural edits take the full path.
+function sameParagraphLayout(
+  previous: readonly MarkdownBlockView[],
+  next: readonly MarkdownBlockView[]
+): boolean {
+  if (previous === next) return true;
+  return (
+    previous.length === next.length &&
+    next.every((block, index) => {
+      const before = previous[index];
+      return (
+        block.id === before.id &&
+        block.kind === before.kind &&
+        block.depth === before.depth &&
+        (block.kind === "paragraph" || block.raw === before.raw)
+      );
+    })
+  );
+}
+
+/** Older locations and non-caret navigation still target the start of the matching Block. */
+function markdownSelectionAtLine(
+  blocks: readonly MarkdownBlockView[],
+  line: number,
+  column?: number
+): MarkdownBlockSelectionRange | null {
   if (!Number.isFinite(line) || line < 1) return null;
   let current = 1;
   for (const block of blocks) {
-    const lines = block.raw.split(/\r\n|\n|\r/).length - 1 || 1;
-    if (line < current + lines) return block.id;
-    current += lines;
+    const lines = block.raw.split(/\r\n|\n|\r/);
+    const count = lines.length - 1 || 1;
+    if (line < current + count || block === blocks.at(-1)) {
+      const index = line - current;
+      const text = lines[index];
+      let offset = 0;
+      if (
+        text !== undefined &&
+        column !== undefined &&
+        Number.isSafeInteger(column) &&
+        column >= 0
+      ) {
+        let start = 0;
+        for (let i = 0; i < index; i++) start += lines[i].length + 1;
+        let caret = Math.min(column, text.length);
+        // Disk edits can move a surrogate pair across the remembered boundary.
+        if (/[\uDC00-\uDFFF]/.test(text.charAt(caret))) caret--;
+        const source = sourceOffsetForEditorOffset(block.raw, start + caret);
+        offset = editorOffsetForBlockSourceOffset(block, source);
+      }
+      return { blockId: block.id, anchor: offset, head: offset };
+    }
+    current += count;
   }
-  return blocks.at(-1)?.id ?? null;
+  return null;
 }
 
 export interface MarkdownFindOptions {
@@ -3858,7 +4111,8 @@ function visibleEditableBlock(
 function minimalEditorPatch(
   currentSource: string,
   nextEditorSource: string,
-  lineEnding: "\r\n" | "\n" | "\r"
+  lineEnding: "\r\n" | "\n" | "\r",
+  caretAfter?: number
 ): { from: number; to: number; text: string } | null {
   const currentEditorSource = normalizeEditorLineEndings(currentSource);
   const nextSource = normalizeEditorLineEndings(nextEditorSource);
@@ -3878,6 +4132,21 @@ function minimalEditorPatch(
       nextSource[nextSource.length - suffix - 1]
   ) {
     suffix += 1;
+  }
+
+  // For 天晴 → 天天晴 either 天 could be the insertion. Prefer the input surface's
+  // actual caret only when the same bytes on both sides still match exactly.
+  const added = nextSource.length - currentEditorSource.length;
+  if (
+    added > 0 &&
+    caretAfter !== undefined &&
+    caretAfter >= added &&
+    caretAfter - added < prefix &&
+    !nextSource.slice(caretAfter - added, caretAfter).includes("\n") &&
+    currentEditorSource.slice(caretAfter - added) === nextSource.slice(caretAfter)
+  ) {
+    prefix = caretAfter - added;
+    suffix = nextSource.length - caretAfter;
   }
 
   const from = sourceOffsetForEditorOffset(currentSource, prefix);
@@ -3901,7 +4170,7 @@ function preferredSourceLineEnding(...sources: string[]): "\r\n" | "\n" | "\r" {
 /**
  * Which Block holds the caret after a history step.
  *
- * History stores Blocks, not a selection, so the active id can simply be absent from the state it
+ * Outside a clipboard replacement, the active id can be absent from the state history
  * restores: `split`, `insertAfter` and `duplicate` mint an id for the Block they create, and taking
  * any of them back takes that id away again. Falling back to the Page's first Block threw the caret
  * — and, because the row focuses its editor, the viewport — to the top of the document from wherever

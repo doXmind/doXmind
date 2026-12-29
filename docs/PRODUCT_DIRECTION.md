@@ -67,7 +67,7 @@ types. Exporting a Page to PDF does not make PDF an editable content type.
 | Search, outline, tabs, command palette, templates                            | Keep                | All operate locally and primarily on Pages.                                                                                                                                                                                                  |
 | Page properties, aliases, and relations                                      | Removed             | The properties panel was deleted; `page-properties.ts` and `updatePageProperties` survive with no caller but the module itself. Frontmatter is preserved byte-for-byte on save, and edited by hand.                                          |
 | Page links                                                                   | Keep and strengthen | Local `[[Wiki Links]]` navigate from the native editor; Wiki and relative Markdown links are indexed from files. Page/Folder relocation repairs resolvable links transactionally.                                                            |
-| Backlinks and unlinked mentions                                              | Removed             | The Backlinks panel was deleted with Properties, Graph and History. `buildKnowledgeIndex` still computes them but nothing outside its unit test calls it, so no surface presents them. Reversing this means a decision, not a wiring change. |
+| Incoming links                                                               | On demand           | View references lists explicit resolved links from other saved Pages with navigable source lines. Unlinked mentions and a permanent Backlinks panel remain out of scope. |
 | Transclusion                                                                 | Keep and strengthen | Standalone Page, unique ATX heading, and unique `^block-id` embeds project recursively from Markdown with ambiguity/cycle/depth guards.                                                                                                      |
 | Daily Notes                                                                  | Keep                | Today's local-date note opens or creates the ordinary Page `Daily Notes/YYYY-MM-DD.md`; there is no journal database.                                                                                                                        |
 | Collections                                                                  | Rebuild             | Strict `doxmind-collection` v1/v2 fences derive read-only Table, Board, and Calendar views from Pages; v2 can evaluate relations, safe formula ASTs, and rollups before querying.                                                            |
@@ -322,9 +322,9 @@ file alone.
 
 - Keep local `[[Wiki Links]]` navigation and the landed Wiki/relative-Markdown
   occurrence index locked with deterministic zero-write rebuild tests.
-- ~~Keep backlinks, unresolved links, unlinked mentions~~ — **reversed**. Those
-  surfaces were removed; the phase now keeps only transactional Page/Folder
-  relocation repair, locked with zero-write preview, complete workspace
+- Offer an on-demand lookup of explicit incoming links to the current Page.
+  Keep unlinked mentions and unresolved-link dashboards out of scope.
+- Keep transactional Page/Folder relocation repair with zero-write preview, complete workspace
   Page-snapshot checks, exact target-token patches, and rollback fixtures.
 - Keep legacy `rename/move` commands Attachment-only. CLI/MCP Page and Folder
   relocation fails closed until those surfaces can present and approve the same
@@ -338,8 +338,8 @@ file alone.
 
 Exit: deleting the index and rebuilding it reproduces links, deterministic
 Page/heading/block-id projections, and collection membership and computed
-values, from workspace files. Backlinks, unlinked mentions and graph edges left
-the exit criteria with the surfaces that presented them.
+values, from workspace files. Incoming references and source locations must
+also be reproducible from those same files.
 
 ### Phase 5 — Local Collections
 

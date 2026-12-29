@@ -1,7 +1,10 @@
+import { Lexer } from "marked";
 import type { StorageAdapter } from "@/lib/storage";
 import {
+  ATX_HEADING_PREFIX,
   isMarkdownLinkOpaqueBlockSource,
   scanMarkdownSource,
+  type MarkdownSourceSpan,
 } from "@/editor/markdown-block/markdown-source-scanner";
 import {
   buildWorkspacePageCatalog,
@@ -86,6 +89,138 @@ export interface KnowledgeWikiResolver {
 }
 
 export type KnowledgeIndexAdapter = Pick<StorageAdapter, "list" | "read">;
+
+export interface PageReference {
+  id: string;
+  path: string;
+  revision: string | null;
+  line: number;
+  /** Zero-based UTF-16 offset of the first matching link on the body line. */
+  column: number;
+  targetPath: string;
+  /** Re-resolve from the referring Page in case a new sibling shadows this link. */
+  wikiTarget: string | null;
+  /** A Wiki target checked from the writing Page, or null if no safe path resolves. */
+  sourceTarget: string | null;
+  excerpt: string;
+  section?: string;
+  previousLine?: string;
+  nextLine?: string;
+}
+
+// Keep inline values such as dates in backticks, but never surface hidden comments or code blocks.
+function referenceText(raw: string, masked: string, start: number): string {
+  const visible = masked.slice(start, start + raw.length).trimEnd();
+  return !visible || raw.includes("<!--") || raw.includes("-->") ? visible : raw.trimEnd();
+}
+
+function referenceHeading({ raw, from }: MarkdownSourceSpan, masked: string): string | undefined {
+  const content = raw.trimEnd();
+  if (!ATX_HEADING_PREFIX.test(raw) && !/[\r\n] {0,3}(?:=+|-+)$/.test(content)) return;
+  // A setext underline can also be a thematic break. Use the same grammar as the editor.
+  const tokens = Lexer.lex(referenceText(raw, masked, from));
+  if (tokens.length === 1 && tokens[0].type === "heading") return tokens[0].text;
+}
+
+/** Read adjacent text from the existing link scan. Headings, literals and other hits are boundaries. */
+function addReferenceContext(rows: PageReference[], spans: MarkdownSourceSpan[], masked: string) {
+  let section: string | undefined;
+  let previous: string | undefined;
+  let pending: PageReference | undefined;
+  let index = 0;
+  let line = 0;
+  let blank = false;
+  for (const span of spans) {
+    const heading = referenceHeading(span, masked);
+    if (heading !== undefined) section = heading || undefined;
+    for (const match of span.raw.matchAll(/[^\r\n]+(?:\r\n?|\n|$)|\r\n?|\n/g)) {
+      line++;
+      // A single separator between Markdown paragraphs is still adjacent.
+      if (!match[0].trim() && !blank) {
+        blank = true;
+        continue;
+      }
+      blank = false;
+      const row = rows[index];
+      if (row?.line === line) {
+        row.section = section;
+        if (heading === undefined) row.previousLine = previous;
+        previous = undefined;
+        pending = row;
+        index++;
+        continue;
+      }
+      const text = referenceText(match[0], masked, span.from + match.index).trimStart();
+      previous = heading === undefined && text ? text.replace(/^(.{100}).+/u, "$1…") : undefined;
+      if (pending) pending.nextLine = previous;
+      pending = undefined;
+      if (!row) return;
+    }
+  }
+}
+
+/** One row per referring line. Resolve only explicit links, without a workspace-wide mention pass. */
+export async function findPageReferences(
+  adapter: KnowledgeIndexAdapter,
+  targetId: string
+): Promise<PageReference[]> {
+  const pages = await readIndexedPages(adapter);
+  const target = pages.find(({ page }) => page.id === targetId);
+  if (!target) throw new Error("Page unavailable");
+  const wikiIndex = buildWikiIndex(
+    pages,
+    (source) => source.page.path,
+    (source) => source.normalizedNames
+  );
+  const references: PageReference[] = [];
+  for (const source of pages) {
+    if (source.page.id === targetId) continue;
+    const spans = scanMarkdownSource(source.markdown);
+    const masked = maskIgnoredMarkdown(source.markdown, spans);
+    const links = linksFromPage(source, pages, wikiIndex, masked)
+      .filter((link) => link.status === "resolved" && link.targetId === targetId)
+      .sort(compareLinks);
+    if (!links.length) continue;
+    // Qualify a root filename too. A bare name can point to a sibling if the user
+    // pastes the quotation into a different directory.
+    const stem = stripMarkdownExtension(source.page.path);
+    const candidate = stem.includes("/") ? stem : "/" + stem;
+    const sourceTarget =
+      !/[\[\]|#^\\\r\n]|%%|==/.test(candidate) &&
+      resolveWikiCandidates(target.page.path, candidate, wikiIndex).page === source
+        ? candidate
+        : null;
+    const rows: PageReference[] = [];
+    let line = 1;
+    let start = 0;
+    let lastLine = 0;
+    for (const { range, kind, targetText } of links) {
+      const preceding = source.markdown.slice(start, range.from).split(/\r\n|\r|\n/);
+      line += preceding.length - 1;
+      start = range.from;
+      if (lastLine === line) continue;
+      lastLine = line;
+      const prefix = preceding[preceding.length - 1];
+      const before = prefix.slice(-90);
+      const after = source.markdown.slice(start, start + 150).split(/[\r\n]/, 1)[0];
+      const excerpt = `${before}${after}`.trim();
+      rows.push({
+        id: source.page.id,
+        path: source.page.path,
+        revision: source.catalogPage.revision,
+        line,
+        column: prefix.length,
+        targetPath: target.page.path,
+        wikiTarget: kind === "wiki" ? targetText : null,
+        sourceTarget,
+        excerpt,
+      });
+    }
+    addReferenceContext(rows, spans, masked);
+    for (const row of rows) references.push(row);
+  }
+  return references;
+}
 
 interface IndexedPage {
   page: KnowledgePage;
@@ -385,9 +520,9 @@ function indexedPage(catalogPage: WorkspaceCatalogPage): IndexedPage {
 function linksFromPage(
   source: IndexedPage,
   pages: IndexedPage[],
-  wikiIndex: WikiIndex<IndexedPage>
+  wikiIndex: WikiIndex<IndexedPage>,
+  searchable = maskIgnoredMarkdown(source.markdown)
 ): KnowledgeLink[] {
-  const searchable = maskIgnoredMarkdown(source.markdown);
   return [
     ...wikiLinksFromPage(source, wikiIndex, searchable),
     ...markdownLinksFromPage(source, pages, searchable),
@@ -498,11 +633,11 @@ function resolveMarkdownTarget(
   return { status: "unresolved", page: null };
 }
 
-function maskIgnoredMarkdown(source: string): string {
+function maskIgnoredMarkdown(source: string, spans = scanMarkdownSource(source)): string {
   const masked = source.split("");
   const mask = (from: number, to: number) => masked.fill(" ", from, to);
 
-  for (const span of scanMarkdownSource(source)) {
+  for (const span of spans) {
     if (isMarkdownLinkOpaqueBlockSource(span.raw)) {
       mask(span.from, span.to);
     }

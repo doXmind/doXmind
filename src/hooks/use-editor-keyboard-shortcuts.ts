@@ -36,7 +36,9 @@ export function useEditorKeyboardShortcuts() {
       // The editor claims a few Mod shortcuts when a text selection is live — Mod+K adds a link,
       // Mod+B/I/E apply marks — and signals that by calling `stopPropagation` and `preventDefault`.
       // Honouring `defaultPrevented` here is what stops one keystroke doing two things.
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.target instanceof Element && e.target.closest('[role="dialog"][aria-modal="true"]'))
+        return;
 
       // One registry, not a chain of conditions: every command is bindable, rebindable and
       // searchable from the same declaration.
