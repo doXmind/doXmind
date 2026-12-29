@@ -1,8 +1,7 @@
 "use client";
 
 import { useFileStore } from "@/stores/file-store";
-import { useEditorRefStore } from "@/stores/editor-ref-store";
-import { useEditorStore } from "@/stores/editor-store";
+import { switchWorkspace } from "@/lib/workspace-switch";
 
 export const EDITOR_LOCATION_CHANGE_EVENT = "doxmind:editor-location-change";
 
@@ -57,12 +56,7 @@ export async function navigateToWorkspacePage(
 
   const absolutePath = absoluteWorkspacePath(state.rootPath, workspacePath);
   if (!absolutePath) return false;
-  if (useEditorStore.getState().isDirty) {
-    const requestSave = useEditorRefStore.getState().requestSave;
-    if (!requestSave || !(await requestSave())) return false;
-  }
-  await state.openFile(absolutePath);
-  return true;
+  return switchWorkspace({ kind: "file", path: absolutePath });
 }
 
 function normalizeWorkspacePath(value: string): string | null {

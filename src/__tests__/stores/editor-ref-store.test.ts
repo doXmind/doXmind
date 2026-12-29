@@ -7,6 +7,7 @@ const handles = (fileId = "page-1"): EditorHandles => ({
   requestSave: vi.fn(async () => true),
   requestUndo: vi.fn(),
   requestRedo: vi.fn(),
+  hasPendingChanges: () => false,
   requestFoldAll: vi.fn(),
   discardPendingChanges: vi.fn(),
 });
@@ -144,6 +145,20 @@ describe("editor registry", () => {
     await expect(useEditorRefStore.getState().saveAllEditors()).resolves.toBe(true);
     // Sequential: two at once would stack two native destination pickers on the user.
     expect(order).toEqual(["a", "b"]);
+  });
+
+  it("blocks close if an earlier pane was edited during a later save", async () => {
+    let changed = false;
+    const { registerEditor, saveAllEditors } = useEditorRefStore.getState();
+    registerEditor("left", { ...handles("a"), hasPendingChanges: () => changed });
+    registerEditor("right", {
+      ...handles("b"),
+      requestSave: async () => {
+        changed = true;
+        return true;
+      },
+    });
+    await expect(saveAllEditors()).resolves.toBe(false);
   });
 
   it("stops at the first editor whose save the user cancelled", async () => {

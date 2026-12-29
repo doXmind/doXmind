@@ -8,6 +8,8 @@ export interface EditorHandles {
   // button) can save-then-close. Resolves true when saved (or there was nothing
   // to save), false when the user cancelled the save-location picker.
   requestSave: () => Promise<boolean>;
+  /** Read the live document, including edits made after a save started. */
+  hasPendingChanges: () => boolean;
   // Source-history commands. Native application menus must call these instead
   // of browser/webview undo roles, which can mutate the textarea without
   // updating canonical Markdown.
@@ -120,14 +122,16 @@ export const useEditorRefStore = create<EditorRefState>()((set, get) => ({
   setActiveEditor: (id) => set((state) => mirror(state.editors, id)),
 
   requestSaveFor: async (fileId) => {
-    const editor = Object.values(get().editors).find((handles) => handles.fileId === fileId);
-    return editor ? editor.requestSave() : true;
+    for (const editor of Object.values(get().editors)) {
+      if (editor.fileId === fileId && !(await editor.requestSave())) return false;
+    }
+    return !pendingEditorIds().includes(fileId);
   },
 
   discardPendingChangesFor: (fileId) => {
-    Object.values(get().editors)
-      .find((handles) => handles.fileId === fileId)
-      ?.discardPendingChanges();
+    for (const editor of Object.values(get().editors)) {
+      if (editor.fileId === fileId) editor.discardPendingChanges();
+    }
   },
 
   saveAllEditors: async () => {
@@ -136,6 +140,14 @@ export const useEditorRefStore = create<EditorRefState>()((set, get) => ({
     for (const handles of Object.values(get().editors)) {
       if (!(await handles.requestSave())) return false;
     }
-    return true;
+    // A user can keep typing while another pane is writing.
+    return pendingEditorIds().length === 0;
   },
 }));
+
+export function pendingEditorIds(): string[] {
+  const ids = Object.values(useEditorRefStore.getState().editors)
+    .filter((editor) => editor.hasPendingChanges())
+    .map((editor) => editor.fileId);
+  return [...new Set(ids)];
+}

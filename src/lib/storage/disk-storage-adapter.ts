@@ -418,16 +418,23 @@ export class DiskStorageAdapter implements StorageAdapter {
     if (!normalizedQuery && !options.criteria?.groups.length) return { results: [] };
 
     const fileIdSet = options.fileIds ? new Set(options.fileIds) : null;
-    const results = await this.invoke<MarkdownSearchResultDto[]>("workspace_markdown_search", {
+    const response = await this.invoke<
+      | MarkdownSearchResultDto[]
+      | { results: MarkdownSearchResultDto[]; truncated: boolean; skippedPaths: string[] }
+    >("workspace_markdown_search", {
       root: this.requireRoot(),
       query: normalizedQuery,
       limit: options.limit,
+      includeDetails: true,
       excludeDirs: getExcludedScanDirs(),
       // The search must apply the same directory exclusions as the workspace tree.
       ...(options.criteria ? { criteria: options.criteria } : {}),
     });
 
+    // Browser development still returns the original array.
+    const { results, ...details } = Array.isArray(response) ? { results: response } : response;
     return {
+      ...details,
       results: results
         .flatMap((result) => {
           const fileId = result.id ?? result.path;

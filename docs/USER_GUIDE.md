@@ -19,7 +19,7 @@ The public release channel currently provides a macOS package for Apple silicon.
 2. Download the `.dmg` file.
 3. Drag doXmind to Applications, then open it.
 
-The desktop app does not require an account, API key, Python runtime, cloud workspace, or hosted parser. Documents remain in folders you control. Replaceable preferences and recent-item state stay in the desktop WebView's local application profile; rebuildable indexes and optional Python-tooling metadata may use app-private data under `~/.doxmind`.
+The desktop app does not require an account, API key, Python runtime, cloud workspace, or hosted parser. Documents remain in folders you control. Electron keeps preferences, recent paths and body line numbers in the app profile. This history contains no draft text. Rebuildable indexes and optional Python-tooling metadata may use app-private data under `~/.doxmind`.
 
 ## 2. Open a folder, file, or new Page
 
@@ -53,6 +53,8 @@ When a folder is open, **File → New Page** (`Cmd/Ctrl+N`) creates a real Markd
 ### Recent items and drag-and-drop
 
 - The welcome screen lists recent standalone files and workspace folders.
+- Reopen a folder and choose a Page under **Continue writing** to return to its last active Block. The home screen shows up to four recent Pages still present in that folder. Positions use body line numbers, so external edits can shift the destination.
+- **Clear Recents** also clears saved Page locations. Clearing history leaves your files intact.
 - Drag a folder onto the welcome screen to mount it as a workspace.
 - Drag a supported standalone file onto the welcome screen to open it.
 - Drag a supported external file into an open workspace to copy it there.
@@ -80,8 +82,11 @@ The sidebar is a direct view of the selected folder.
 - Use `F11` for focus mode; press `Esc` or `F11` again to leave it.
 
 Page and Folder relocation first scans the complete workspace Page snapshot and
-shows the planned exact link repairs plus any warnings. Approval submits one
-revision-checked transaction that moves the source and unchanged Legacy Sidecar
+shows the planned exact link repairs plus any warnings. Choose **Show details**
+to check the affected paths, old and new link targets, and skipped links.
+If you edited a Page while the preview was being prepared, save it and retry.
+Editing pauses during the move. Approval submits one revision-checked
+transaction that moves the source and unchanged Legacy Sidecar
 family together with the repairs. An external change or write failure aborts or
 rolls back the transaction; ambiguous and unsafe targets are reported rather
 than guessed.
@@ -228,10 +233,13 @@ Resize, crop, deletion, remote-image fetching, and binary image editing are not 
 ### Find, outline, and Wiki Links
 
 - `Cmd/Ctrl+F` searches inside the active Page.
+- The sidebar magnifier searches saved Pages across the folder. Press Enter to submit a single character. If some files could not be read, expand the warning to see their paths. Narrow the query if the results reach the 50-Page limit.
 - The outline rail lists headings and jumps to the selected section.
 - `Cmd/Ctrl+P` opens the command palette, and `Cmd/Ctrl+O` the quick switcher.
 - `Cmd/Ctrl+Shift+?` opens the shortcut reference.
 - Clicking an unambiguous `[[Wiki Link]]` opens the corresponding local Markdown Page.
+- Follow `[[Page#Heading]]` or `[[Page#^block-id]]` to jump to a unique heading or Block. Missing or duplicate fragments produce a warning.
+- Choose **More actions → View references** to see lines in other saved Pages that link to the current Page. Select a line to open its source. The scan runs on demand. If it cannot check every Page, the dialog reports the failure.
 - A standalone `![[Page]]` or `![[Page#Heading]]` paragraph previews that Page or its unique ATX heading section recursively and read-only. Path, title, and alias can resolve a target; `|label` changes only the displayed label.
 - A source Block can end with an Obsidian-compatible anchor such as `Requirements text. ^requirements`. A standalone `![[Spec#^requirements]]` embeds the unique matching Block without rewriting the target Page. Portable ids start with an ASCII letter or digit and continue with letters, digits, `_`, or `-`; anchors inside fenced code, Mermaid, or block math are not candidates. Missing or duplicate ids fail closed.
 - Activate any embed Block to edit its original expression. Ambiguous or missing targets/fragments, cycles, and depth limits stay explicit instead of guessing.
@@ -240,11 +248,13 @@ Resize, crop, deletion, remote-image fetching, and binary image editing are not 
 
 Autosave writes after a short pause. `Cmd/Ctrl+S` saves immediately.
 
+When Autosave is off, switching workspaces in the same window with unsaved edits prompts you to save, discard or cancel. Cancel keeps the current workspace open. A failed or cancelled save stops the switch.
+
 Save atomically writes only the Page's `.md`/`.markdown` file. It does not create or update a `.doxmind` sidecar. Authored `^block-id` anchors remain ordinary Markdown source; session block ids, selections, undo history, previews, and rendered HTML are temporary or derived state.
 
 The storage layer reads the complete raw file, separates frontmatter from the Markdown body, and gives the body to the native Block editor. Opening a file does not modify it merely because it lacks a frontmatter id. Unknown frontmatter and untouched body source remain preserved when a supported edit patches another span.
 
-You can edit the same file in another application. If the on-disk revision changes while doXmind holds an older revision, the app stops the stale write instead of silently overwriting the external change. Reload/reopen the Page, review the external edit, and then continue.
+If another application changes the file while you have a draft, use **Compare versions**. **Save draft copy…** saves the current body to a new Markdown file with a fresh ID. It omits the original frontmatter and refuses occupied paths. Saving a copy leaves the conflict open. Choose **Reload disk version** to discard the local edits or **Keep my version** to write them to the original Page.
 
 ## 6. Copy the complete Markdown source or export a Page to PDF
 

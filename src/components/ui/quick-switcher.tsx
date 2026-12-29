@@ -90,7 +90,7 @@ function QuickSwitcherContent() {
       setQuickSwitcherOpen(false);
       try {
         const newId = await createPageForContext(useFileStore.getState(), name);
-        navigateToEditorFile(newId);
+        if (newId) navigateToEditorFile(newId);
       } catch (error) {
         storeLogger.error("Failed to create Page from the quick switcher", error);
         notify.error(t("createFailed"));

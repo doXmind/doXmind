@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/preference-storage";
 import type { FontFamilyId } from "@/lib/font-options";
 import { DEFAULT_FONT_FAMILY } from "@/lib/font-options";
 import {
@@ -309,6 +310,7 @@ export const useLayoutStore = create<LayoutState>()(
       },
     }),
     {
+      storage: createJSONStorage(() => preferenceStorage),
       name: "doxmind-layout",
       version: 8,
       migrate: (persistedState: unknown, version: number) => {

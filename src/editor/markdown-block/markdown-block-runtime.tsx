@@ -64,7 +64,11 @@ import {
   type MarkdownWikiLinkServices,
 } from "@/editor/markdown-block/markdown-block-row";
 import { projectMarkdownInline } from "@/editor/markdown-block/markdown-inline-projection";
-import { parseWikiEmbedBlock, wikiEmbedIdentity } from "@/editor/markdown-block/wiki-embed";
+import {
+  parseWikiEmbedBlock,
+  wikiEmbedIdentity,
+  wikiFragmentLine,
+} from "@/editor/markdown-block/wiki-embed";
 import {
   markdownSlashCommandCaret,
   markdownSlashCommandSource,
@@ -84,6 +88,7 @@ import {
   type WorkspaceAssetImportResult,
   type WorkspaceAssetRead,
 } from "@/lib/storage";
+import { PageConflictBanner } from "@/editor/markdown-block/page-conflict-banner";
 import { notify } from "@/lib/notifications";
 import { storeLogger } from "@/lib/logger";
 import { createPageForContext } from "@/lib/new-page";
@@ -93,6 +98,7 @@ import { useEditorStore } from "@/stores/editor-store";
 import { TRANSIENT_ID_PREFIX, useFileStore, type FileItem } from "@/stores/file-store";
 import { useLayoutStore } from "@/stores/layout-store";
 import { usePageSessionStore, type PageOutlineItem } from "@/stores/page-session-store";
+import { useRecentPages } from "@/stores/recent-pages";
 import { projectWorkspacePageProperties } from "@/lib/workspace-page-catalog";
 
 interface MarkdownBlockRuntimeProps {
@@ -192,6 +198,7 @@ export function MarkdownBlockRuntime({
 }: MarkdownBlockRuntimeProps) {
   const updateFile = useFileStore((state) => state.updateFile);
   const rootPath = useFileStore((state) => state.rootPath);
+  const isRelocating = useFileStore((state) => state.isRelocating);
   const setTransientMarkdown = useFileStore((state) => state.setTransientMarkdown);
   const materializeTransient = useFileStore((state) => state.materializeTransient);
   const lineHeight = useLayoutStore((state) => state.lineHeight);
@@ -280,7 +287,8 @@ export function MarkdownBlockRuntime({
   const [pendingSelection, setPendingSelection] = useState<MarkdownBlockSelectionRange | null>(
     null
   );
-  const [hasExternalConflict, setHasExternalConflict] = useState(false);
+  const [conflictingBody, setConflictingBody] = useState<string | null>(null);
+  const hasExternalConflict = conflictingBody !== null;
   // Whether a save the user actually asked for has been refused by that conflict. Cmd+S and the
   // shell's flush-before-close both go through `saveCurrentNow`, and while a conflict is pending it
   // returns false — correctly, since writing would clobber one of the two versions. Returning it
@@ -547,7 +555,11 @@ export function MarkdownBlockRuntime({
         const resolution = resolveWikiLink(useFileStore.getState().files, file.id, target);
         const destination = resolution.page;
         if (destination) {
-          void navigateToEditorFile(destination.id);
+          const fragment = parseWikiEmbedBlock(`![[${target}]]`)?.fragment;
+          void navigateToEditorFile(destination.id).then((opened) => {
+            if (opened && fragment)
+              usePageSessionStore.getState().requestFragment(destination.id, fragment);
+          });
           return;
         }
         if (resolution.status === "ambiguous") {
@@ -564,7 +576,7 @@ export function MarkdownBlockRuntime({
           return;
         }
         void createPageForContext(useFileStore.getState(), name)
-          .then((newId) => navigateToEditorFile(newId))
+          .then((newId) => (newId ? navigateToEditorFile(newId) : false))
           .catch((error) => {
             storeLogger.error("Failed to create a Page from an unresolved Wiki Link", error);
             notify.error(`Could not create "${name}"`);
@@ -779,7 +791,7 @@ export function MarkdownBlockRuntime({
           pendingMarkdownRef.current.delete(pendingKey);
         }
       } catch (error) {
-        if (!transient && isPageRevisionConflict(error)) {
+        if (isCurrentSession() && !transient && isPageRevisionConflict(error)) {
           await useFileStore.getState().loadFileContent(pageId, { force: true });
           if (isCurrentSession()) {
             const state = useFileStore.getState();
@@ -790,7 +802,7 @@ export function MarkdownBlockRuntime({
                 : undefined);
             externalMarkdownRef.current = refreshed?.content ?? "";
             conflictGenerationRef.current += 1;
-            setHasExternalConflict(true);
+            setConflictingBody(externalMarkdownRef.current);
           }
         }
         if (isCurrentSession()) setDirty(true);
@@ -815,7 +827,7 @@ export function MarkdownBlockRuntime({
           conflictGeneration !== conflictGenerationRef.current ||
           (!isTransient && externalMarkdownRef.current !== null)
         ) {
-          setDirty(true);
+          if (sessionGeneration === sessionGenerationRef.current) setDirty(true);
           return false;
         }
         return performMarkdownWrite(markdown, options, sessionGeneration, file.id, isTransient);
@@ -884,8 +896,10 @@ export function MarkdownBlockRuntime({
   );
 
   const apply = useCallback(
-    (command: MarkdownBlockCommand, applySelection = true) =>
-      publish(documentRef.current.apply(command), applySelection),
+    (command: MarkdownBlockCommand, applySelection = true) => {
+      if (useFileStore.getState().isRelocating) return;
+      publish(documentRef.current.apply(command), applySelection);
+    },
     [publish]
   );
 
@@ -1027,6 +1041,7 @@ export function MarkdownBlockRuntime({
   }, [activeBlockId, apply, blockSelection, isSearchBarOpen, isActiveEditor]);
 
   const undo = useCallback(() => {
+    if (useFileStore.getState().isRelocating) return;
     const before = documentRef.current.getSnapshot().blocks;
     const next = documentRef.current.undo();
     setSnapshot(next);
@@ -1039,6 +1054,7 @@ export function MarkdownBlockRuntime({
   }, [scheduleAutosave, setDirty]);
 
   const redo = useCallback(() => {
+    if (useFileStore.getState().isRelocating) return;
     const before = documentRef.current.getSnapshot().blocks;
     const next = documentRef.current.redo();
     setSnapshot(next);
@@ -1073,7 +1089,8 @@ export function MarkdownBlockRuntime({
     conflictGenerationRef.current += 1;
     sessionGenerationRef.current += 1;
     setDirty(false);
-  }, [debouncedSave, setDirty]);
+    setSaving(false);
+  }, [debouncedSave, setDirty, setSaving]);
 
   useEffect(() => {
     if (isActivePane) useEditorRefStore.getState().setActiveEditor(editorInstanceId);
@@ -1102,6 +1119,10 @@ export function MarkdownBlockRuntime({
     registerEditor(editorInstanceId, {
       fileId: file.id,
       requestSave: saveCurrentNow,
+      hasPendingChanges: () =>
+        pendingMarkdownRef.current.size > 0 ||
+        externalMarkdownRef.current !== null ||
+        documentRef.current.getSnapshot().markdown !== lastSavedMarkdownRef.current,
       requestUndo: undo,
       requestRedo: redo,
       requestFoldAll: foldAll,
@@ -1136,7 +1157,9 @@ export function MarkdownBlockRuntime({
     const markdown = file.content;
     if (fileIdRef.current === file.id) {
       if (
-        markdown === lastSavedMarkdownRef.current ||
+        // A disk undo can restore the last saved text while the comparison still shows a
+        // different revision. Keep the reload action pointed at the most recent disk body.
+        (markdown === lastSavedMarkdownRef.current && externalMarkdownRef.current === null) ||
         pendingMarkdownRef.current.has(markdownPendingKey(file.id, markdown))
       ) {
         return;
@@ -1146,7 +1169,7 @@ export function MarkdownBlockRuntime({
       if (markdown === localMarkdown) {
         lastSavedMarkdownRef.current = markdown;
         externalMarkdownRef.current = null;
-        setHasExternalConflict(false);
+        setConflictingBody(null);
         setDirty(false);
         return;
       }
@@ -1154,7 +1177,7 @@ export function MarkdownBlockRuntime({
       if (localMarkdown !== lastSavedMarkdownRef.current) {
         externalMarkdownRef.current = markdown;
         conflictGenerationRef.current += 1;
-        setHasExternalConflict(true);
+        setConflictingBody(externalMarkdownRef.current);
         setDirty(true);
         return;
       }
@@ -1168,7 +1191,7 @@ export function MarkdownBlockRuntime({
       setActiveBlockId(null);
       setBlockSelection(null);
       setPendingSelection(null);
-      setHasExternalConflict(false);
+      setConflictingBody(null);
       setDirty(false);
       return;
     }
@@ -1185,7 +1208,7 @@ export function MarkdownBlockRuntime({
     setActiveBlockId(file.id.startsWith(TRANSIENT_ID_PREFIX) ? (next.blocks[0]?.id ?? null) : null);
     setBlockSelection(null);
     setPendingSelection(null);
-    setHasExternalConflict(false);
+    setConflictingBody(null);
     setDirty(false);
     setSaving(false);
   }, [debouncedSave, file.content, file.id, setDirty, setSaving]);
@@ -1198,7 +1221,29 @@ export function MarkdownBlockRuntime({
     [debouncedSave]
   );
 
-  // A search result asks for a body line; the caret has to land in whichever Block spans it.
+  // Record a body line when the user changes Blocks, never the Page text or each keystroke.
+  const previousPage = useRef(file.id);
+  useEffect(() => {
+    const changedPage = previousPage.current !== file.id;
+    previousPage.current = file.id;
+    if (
+      !isActivePane ||
+      isTransient ||
+      !rootPath ||
+      !file.storageHandle?.relPath ||
+      useFileStore.getState().openTarget !== "folder"
+    )
+      return;
+    const current = !changedPage && activeBlockId ? documentRef.current.getSnapshot() : null;
+    const start = current?.blocks.find((item) => item.id === activeBlockId)?.from;
+    const line =
+      start !== undefined
+        ? current?.markdown.slice(0, start).split(/\r\n|\n|\r/).length
+        : undefined;
+    useRecentPages.getState().remember(rootPath, file.storageHandle.relPath, line);
+  }, [activeBlockId, file.id, file.storageHandle?.relPath, isActivePane, isTransient, rootPath]);
+
+  // Resolve fragments on the mounted Page, after loading the latest disk revision.
   useEffect(() => {
     if (!revealRequest || revealRequest.pageId !== file.id) return;
     // The same Page can be open in both panes. Only the one the user is navigating consumes the
@@ -1206,15 +1251,27 @@ export function MarkdownBlockRuntime({
     if (!isActiveEditor()) return;
     // `documentRef`, not `snapshot`: opening a different Page from a search result runs this on the
     // commit where the store's file has changed but the snapshot state has not caught up yet.
-    const blocks = documentRef.current.getSnapshot().blocks;
-    const target = markdownBlockIdAtLine(blocks, revealRequest.line);
+    const { blocks, markdown } = documentRef.current.getSnapshot();
+    const line =
+      "fragment" in revealRequest
+        ? wikiFragmentLine(markdown, revealRequest.fragment)
+        : revealRequest.line;
     clearReveal();
+    if (line === null) {
+      notify.error(
+        useLayoutStore.getState().locale === "zh"
+          ? "找不到唯一的标题或块标识。"
+          : "Could not find a unique heading or block ID."
+      );
+      return;
+    }
+    const target = markdownBlockIdAtLine(blocks, line);
     if (!target) return;
     setActiveBlockId(target);
     setBlockSelection(null);
     setPendingSelection({ blockId: target, anchor: 0, head: 0 });
     // `revealRequest.token` is in the deps so two clicks on the same line both land.
-  }, [revealRequest, file.id, clearReveal, isActiveEditor]);
+  }, [revealRequest, file.id, clearReveal, isActiveEditor, isActivePane]);
 
   const moveBlock = useCallback(
     (blockId: string, direction: -1 | 1): boolean => {
@@ -2812,7 +2869,7 @@ export function MarkdownBlockRuntime({
     setActiveBlockId(null);
     setBlockSelection(null);
     setPendingSelection(null);
-    setHasExternalConflict(false);
+    setConflictingBody(null);
     setDirty(false);
   };
 
@@ -2826,9 +2883,11 @@ export function MarkdownBlockRuntime({
    */
   const keepLocalMarkdown = () => {
     if (externalMarkdownRef.current === null) return;
+    // Undo can return the draft to the old baseline while the disk still holds a newer body.
+    lastSavedMarkdownRef.current = externalMarkdownRef.current;
     externalMarkdownRef.current = null;
     conflictGenerationRef.current += 1;
-    setHasExternalConflict(false);
+    setConflictingBody(null);
     // A write that conflicts again raises the banner again, which is the right answer: the file
     // moved under us a second time and neither version may be picked without being asked.
     void saveCurrentNow().catch(() => undefined);
@@ -2881,6 +2940,8 @@ export function MarkdownBlockRuntime({
   return (
     <div
       ref={runtimeRootRef}
+      inert={isRelocating}
+      aria-busy={isRelocating}
       className="relative flex h-full min-h-0 flex-col"
       data-testid="markdown-block-runtime"
       data-native-markdown-runtime
@@ -3053,35 +3114,15 @@ export function MarkdownBlockRuntime({
       >
         <div aria-hidden data-native-editor-chrome className="h-11 shrink-0" />
         {hasExternalConflict ? (
-          <div
-            role="alert"
-            data-native-editor-chrome
-            className="sticky top-12 z-30 flex items-center justify-between gap-3 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm"
-          >
-            <span>
-              {saveBlockedByConflict
-                ? "This Page changed outside doXmind. Saving — and closing the window — stays blocked until you choose which version to keep."
-                : "This Page changed outside doXmind. Saving is paused to protect both versions."}
-            </span>
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                title="Replace what is in the editor with the file as it is on disk. Your unsaved edits are lost."
-                className="shrink-0 rounded border px-2 py-1 text-xs hover:bg-muted"
-                onClick={reloadExternalMarkdown}
-              >
-                Reload disk version
-              </button>
-              <button
-                type="button"
-                title="Write what is in the editor over the file. The change made outside doXmind is lost."
-                className="shrink-0 rounded border px-2 py-1 text-xs hover:bg-muted"
-                onClick={keepLocalMarkdown}
-              >
-                Keep my version
-              </button>
-            </div>
-          </div>
+          <PageConflictBanner
+            key={file.id}
+            name={file.name}
+            draft={snapshot.markdown}
+            disk={conflictingBody}
+            blocked={saveBlockedByConflict}
+            reload={reloadExternalMarkdown}
+            keep={keepLocalMarkdown}
+          />
         ) : null}
         <div
           className={`editor-page-frame relative ${

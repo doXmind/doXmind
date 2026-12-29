@@ -17,6 +17,7 @@ const handles = (fileId: string, requestSave: () => Promise<boolean>) => ({
   requestSave,
   requestUndo: vi.fn(),
   requestRedo: vi.fn(),
+  hasPendingChanges: () => false,
   requestFoldAll: vi.fn(),
   discardPendingChanges: vi.fn(),
 });

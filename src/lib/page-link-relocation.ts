@@ -628,7 +628,8 @@ function replacementTarget(
   ) {
     relative = `./${relative}`;
   }
-  if (occurrence.kind === "wiki" && /[\]|#^]/.test(relative)) return null;
+  // Wiki targets are literal Page paths. Only Markdown destinations decode URL escapes.
+  if (occurrence.kind === "wiki") return /[\]|#^\r\n]/.test(relative) ? null : relative;
 
   const mustEncode =
     /%[0-9A-Fa-f]{2}/.test(occurrence.before) || (!occurrence.angleWrapped && /\s/.test(relative));

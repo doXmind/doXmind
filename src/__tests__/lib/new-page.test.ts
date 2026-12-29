@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useEditorStore } from "@/stores/editor-store";
+import { useEditorRefStore } from "@/stores/editor-ref-store";
 import { createPageForContext, type NewPageContext } from "@/lib/new-page";
 
 function context(openTarget: NewPageContext["openTarget"], rootPath: string | null) {
@@ -12,6 +14,25 @@ function context(openTarget: NewPageContext["openTarget"], rootPath: string | nu
 }
 
 describe("New Page context", () => {
+  afterEach(() => {
+    useEditorStore.setState(useEditorStore.getInitialState());
+    useEditorRefStore.setState(useEditorRefStore.getInitialState());
+  });
+
+  it.each(["file", "folder", "none"] as const)(
+    "keeps the %s editor intact when saving is cancelled",
+    async (target) => {
+      const input = context(target, target === "none" ? null : "/workspace");
+      const requestSave = vi.fn().mockResolvedValue(false);
+      useEditorStore.setState({ isDirty: true });
+      useEditorRefStore.setState({ requestSave });
+      await expect(createPageForContext(input)).resolves.toBeNull();
+      expect(requestSave).toHaveBeenCalledOnce();
+      expect(input.createFile).not.toHaveBeenCalled();
+      expect(input.createTransientFile).not.toHaveBeenCalled();
+    }
+  );
+
   it("creates a real file only inside an opened folder", async () => {
     const input = context("folder", "/workspace");
 

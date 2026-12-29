@@ -11,6 +11,7 @@ describe("storage search helpers", () => {
           root: "/workspace",
           query: "roadmap",
           limit: 5,
+          includeDetails: true,
           excludeDirs: [],
         });
         return [
@@ -49,7 +50,22 @@ describe("storage search helpers", () => {
       root: "/workspace",
       query: "roadmap",
       limit: 5,
+      includeDetails: true,
       excludeDirs: [],
+    });
+  });
+
+  it("preserves native search warnings alongside the visible matches", async () => {
+    const invoke = vi.fn(async () => ({
+      results: [{ path: "A.md", matches: [{ line: 2, preview: "税" }] }],
+      skippedPaths: ["00.md"],
+      truncated: true,
+    }));
+    const adapter = new DiskStorageAdapter({ root: "/workspace", invoke: invoke as never });
+    expect(await adapter.searchMarkdown("税")).toMatchObject({
+      results: [{ content: "税" }],
+      skippedPaths: ["00.md"],
+      truncated: true,
     });
   });
 

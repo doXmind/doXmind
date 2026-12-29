@@ -44,7 +44,7 @@ export const WORKSPACE_COMMANDS: readonly WorkspaceCommand[] = [
     keywords: ["create", "new", "document"],
     run: async () => {
       const id = await createPageForContext(useFileStore.getState());
-      await navigateToEditorFile(id);
+      if (id) await navigateToEditorFile(id);
     },
   },
   {

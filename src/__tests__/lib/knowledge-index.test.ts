@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   buildKnowledgeIndex,
+  findPageReferences,
   buildKnowledgeSourceCatalog,
   createKnowledgeWikiResolver,
   resolveKnowledgeWikiPage,
@@ -74,6 +75,43 @@ function adapterFixture(
 }
 
 describe("buildKnowledgeIndex", () => {
+  it("locates explicit references in source order and skips code, self links and prose", async () => {
+    const source = pageEntry("source", "Notes/Source.md");
+    const target = pageEntry("target", "Notes/Target.md");
+    const adapter = adapterFixture(
+      [source, target],
+      new Map([
+        [
+          "source",
+          {
+            ...content(
+              source,
+              "Target\r\n\r\nSee [[Target]] now\r\n\r\n`[[Target]]`\r\n\r\n[link](Target.md)"
+            ),
+            revision: "r1",
+          },
+        ],
+        ["target", content(target, "[[Target]]")],
+      ])
+    );
+    expect(await findPageReferences(adapter, "target")).toEqual([
+      {
+        id: "source",
+        path: "Notes/Source.md",
+        revision: "r1",
+        line: 3,
+        excerpt: "See [[Target]] now",
+      },
+      {
+        id: "source",
+        path: "Notes/Source.md",
+        revision: "r1",
+        line: 7,
+        excerpt: "[link](Target.md)",
+      },
+    ]);
+    expect(adapter.read).toHaveBeenCalledTimes(2);
+  });
   it("exposes canonical Page bodies through the read-only source index", async () => {
     const source = pageEntry("source", "Notes/Source.md");
     const target = pageEntry("target", "Notes/Target.md");

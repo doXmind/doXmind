@@ -95,7 +95,17 @@ describe("guarded editor navigation", () => {
       true
     );
 
-    expect(openFile).toHaveBeenCalledWith("/workspace/Notes/Source.md");
+    expect(openFile).toHaveBeenCalledWith("/workspace/Notes/Source.md", expect.any(Function));
+  });
+
+  it("aborts a standalone navigation if editing resumes during the disk read", async () => {
+    useEditorStore.setState({ isDirty: false });
+    const openFile = vi.fn(async (_path: string, beforeReplace?: () => boolean) => {
+      useEditorStore.setState({ isDirty: true });
+      expect(beforeReplace?.()).toBe(false);
+    });
+    useFileStore.setState({ openFile });
+    await expect(navigateToWorkspacePage("other", "Source.md")).resolves.toBe(false);
   });
 
   it("refuses an indexed path that could escape the workspace", async () => {

@@ -121,7 +121,15 @@ npm run electron:test-native
 npm run dist:electron
 npm run electron:smoke
 npm run test:electron-gui
+npm run test:electron-continuity
 ```
+
+The continuity suite uses two temporary folders and an isolated profile.
+Run it after `node scripts/build-frontend.mjs` for the local Electron runtime,
+or set `DOXMIND_TEST_APP` to the absolute path of the packaged executable.
+It redirects the native folder and draft pickers, then checks the disk contents
+after cancel, save, discard, relaunch, link repair and conflict recovery.
+Screenshots go to `test-results/continuity/`.
 
 ## Native OS Boundary
 

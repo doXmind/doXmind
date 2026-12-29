@@ -1,51 +1,67 @@
 "use client";
 
 import { useEditorStore } from "@/stores/editor-store";
+import { pendingEditorIds, useEditorRefStore } from "@/stores/editor-ref-store";
 import { useFileStore } from "@/stores/file-store";
-import { forceOpenNewWindowForTarget, type WindowTarget } from "@/lib/window";
+import { notify } from "@/lib/notifications";
+import { getErrorMessage } from "@/lib/utils";
+import type { WindowTarget } from "@/lib/window";
 
-/**
- * Wait for any in-flight or queued editor save to drain before mutating
- * shared workspace state. The markdown editor uses a 1s debounce on save
- * (see EDITOR_DEBOUNCE_DELAY). If the user types and immediately switches
- * workspace, the pending save would be discarded
- * when openFolder() clobbers the files array — so we wait until both the
- * "dirty" and "saving" flags clear, with a hard ceiling so a stuck save
- * never blocks the UI forever.
- */
-export async function waitForSaveIdle(maxMs = 3000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < maxMs) {
-    const { isDirty, isSaving } = useEditorStore.getState();
-    if (!isDirty && !isSaving) return;
-    await new Promise((r) => setTimeout(r, 50));
+/** The chrome's dirty flag alone can be cleared by a save in the opposite pane. */
+export function pendingWorkspacePages(): string[] {
+  const pending = pendingEditorIds();
+  if (pending.length) return pending;
+  const { isDirty, isSaving } = useEditorStore.getState();
+  return isDirty || isSaving ? [useFileStore.getState().currentFileId ?? ""] : [];
+}
+
+export async function saveWorkspaceChanges(): Promise<boolean> {
+  if (!pendingWorkspacePages().length) return true;
+  const { editors, saveAllEditors, requestSave } = useEditorRefStore.getState();
+  if (Object.keys(editors).length) return saveAllEditors();
+  return !!(await requestSave?.()) && !pendingWorkspacePages().length;
+}
+
+/** Settings replaces the editor route in the current window. */
+export async function openSettings(router: { push: (path: string) => void }) {
+  try {
+    if (await saveWorkspaceChanges()) router.push("/settings");
+  } catch (error) {
+    const { title, description } = getErrorMessage(error);
+    notify.error(title, { description });
   }
 }
 
-/**
- * Open a workspace target either by replacing the current window's state
- * or by spawning/focusing a separate window.
- *
- * - newWindow=false: drain pending saves, then call openFolder/openFile in
- *   this window. Use for "Open in Current Window" and recents.
- * - newWindow=true: route through Electron; the current window is
- *   untouched, so no save drain is needed. We force-spawn a fresh window
- *   here rather than focus an existing one — the user explicitly picked
- *   "Open in New Window," so deduping by focusing an already-open instance
- *   would silently undo their choice.
- */
+/** A null destination closes the workspace. Only an explicit Don't Save may discard. */
 export async function switchWorkspace(
-  target: WindowTarget,
-  options: { newWindow: boolean }
-): Promise<void> {
-  if (options.newWindow) {
-    await forceOpenNewWindowForTarget(target);
-    return;
+  target: WindowTarget | null,
+  discard?: string[]
+): Promise<boolean> {
+  if (!discard && !(await saveWorkspaceChanges())) return false;
+
+  // Opening a standalone file reads it asynchronously. Delay discard until the read succeeds
+  // and recheck for late edits immediately before the old editor is replaced.
+  const beforeReplace = () => {
+    const pending = pendingWorkspacePages();
+    if (!discard) return pending.length === 0;
+    if (pending.some((id) => !discard.includes(id))) return false;
+    const { editors, discardPendingChanges } = useEditorRefStore.getState();
+    for (const editor of Object.values(editors)) editor.discardPendingChanges();
+    if (!Object.keys(editors).length) discardPendingChanges?.();
+    return true;
+  };
+
+  const store = useFileStore.getState();
+  if (target?.kind === "file") {
+    let accepted = true;
+    await store.openFile(target.path, () => {
+      accepted = beforeReplace();
+      return accepted;
+    });
+    return accepted;
   }
-  await waitForSaveIdle();
-  if (target.kind === "folder") {
-    await useFileStore.getState().openFolder(target.path);
-  } else {
-    await useFileStore.getState().openFile(target.path);
-  }
+  if (!beforeReplace()) return false;
+  if (target) await store.openFolder(target.path);
+  else store.closeOpened();
+  return true;
 }

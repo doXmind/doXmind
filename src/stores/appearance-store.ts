@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/preference-storage";
 
 const UI_FONT_SIZE_MIN = 10;
 const UI_FONT_SIZE_MAX = 22;
@@ -36,6 +37,7 @@ export const useAppearanceStore = create<AppearanceState>()(
         }),
     }),
     {
+      storage: createJSONStorage(() => preferenceStorage),
       name: "doxmind-appearance",
     }
   )

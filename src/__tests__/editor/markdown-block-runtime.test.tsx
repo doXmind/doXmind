@@ -26,6 +26,7 @@ vi.mock("@/editor/markdown-block/block-editing-projection", async (importOrigina
 });
 
 import { MarkdownBlockDocument } from "@/editor/markdown-block/markdown-block-document";
+import { ClientIntlProvider } from "@/i18n/intl-provider";
 import {
   MarkdownBlockRuntime,
   type MarkdownImageServices,
@@ -155,7 +156,7 @@ describe("MarkdownBlockRuntime", () => {
     vi.useFakeTimers();
     updateFile.mockClear();
     createTransientFile.mockClear();
-    useFileStore.setState({ updateFile });
+    useFileStore.setState({ updateFile, isRelocating: false });
     useEditorStore.setState({ isDirty: false, isSaving: false, lastSavedAt: null });
     useEditorRefStore.setState({
       requestSave: null,
@@ -321,6 +322,18 @@ describe("MarkdownBlockRuntime", () => {
     expect(screen.getByLabelText("Markdown block")).toHaveValue("Beta needle");
     // Consumed, so re-rendering for any other reason does not move the caret again.
     expect(usePageSessionStore.getState().revealRequest).toBe(null);
+  });
+
+  it("reveals a unique fragment in the mounted Page without saving", async () => {
+    render(<MarkdownBlockRuntime file={{ ...file, content: "Intro\n\nThe decision ^why\n" }} />);
+    act(() => {
+      usePageSessionStore.getState().requestFragment("page-1", { kind: "block", value: "why" });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByLabelText("Markdown block")).toHaveValue("The decision ^why");
+    expect(updateFile).not.toHaveBeenCalled();
   });
 
   it("ignores a reveal aimed at a different Page", async () => {
@@ -677,7 +690,7 @@ describe("MarkdownBlockRuntime", () => {
       await Promise.resolve();
     });
 
-    expect(openFile).toHaveBeenCalledWith("/workspace/Tasks/One.md");
+    expect(openFile).toHaveBeenCalledWith("/workspace/Tasks/One.md", expect.any(Function));
   });
 
   it("resolves and reads a local Markdown image without writing Page state", async () => {
@@ -1340,7 +1353,9 @@ describe("MarkdownBlockRuntime", () => {
   });
 
   it("blocks autosave when an external edit arrives over local changes", async () => {
-    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
     fireEvent.click(screen.getByText("Hello"));
     fireEvent.change(screen.getByLabelText("Markdown block"), {
       target: { value: "Local draft" },
@@ -1359,8 +1374,33 @@ describe("MarkdownBlockRuntime", () => {
     expect(useEditorStore.getState().isDirty).toBe(true);
   });
 
+  it("compares against the latest disk body and reloads only on explicit choice", () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
+    fireEvent.click(screen.getByText("Hello"));
+    fireEvent.change(screen.getByLabelText("Markdown block"), { target: { value: "Draft" } });
+    rerender(<MarkdownBlockRuntime file={{ ...file, content: "External\n" }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Compare versions" }));
+    expect(screen.getByText("External")).toBeInTheDocument();
+    rerender(<MarkdownBlockRuntime file={{ ...file, content: "Revised\n" }} />);
+    expect(screen.getByText("Revised")).toBeInTheDocument();
+    expect(screen.queryByText("External")).toBeNull();
+    // An external undo restores the last saved bytes while this conflict is still visible.
+    rerender(<MarkdownBlockRuntime file={file} />);
+    expect(screen.getByText("Hello")).toBeInTheDocument();
+    expect(screen.queryByText("Revised")).toBeNull();
+    expect(updateFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Reload disk version" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Hello")).toBeInTheDocument();
+    expect(useEditorStore.getState().isDirty).toBe(false);
+  });
+
   it("says a blocked save is blocking the close, and takes the local version when asked", async () => {
-    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
     fireEvent.click(screen.getByText("Hello"));
     fireEvent.change(screen.getByLabelText("Markdown block"), {
       target: { value: "Local draft" },
@@ -1391,6 +1431,22 @@ describe("MarkdownBlockRuntime", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Markdown block")).toHaveValue("Local draft");
     expect(useEditorStore.getState().isDirty).toBe(false);
+  });
+
+  it("writes the chosen version even if local undo restored the pre-conflict text", async () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
+    fireEvent.click(screen.getByText("Hello"));
+    fireEvent.change(screen.getByLabelText("Markdown block"), { target: { value: "Draft" } });
+    rerender(<MarkdownBlockRuntime file={{ ...file, content: "Disk changed\n" }} />);
+    act(() => useEditorRefStore.getState().requestUndo?.());
+    expect(screen.getByLabelText("Markdown block")).toHaveValue("Hello");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Keep my version" }));
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(updateFile).toHaveBeenCalledWith("page-1", { content: "Hello\n" });
   });
 
   it("serializes saves so an older write cannot finish after a newer write", async () => {
@@ -1446,7 +1502,9 @@ describe("MarkdownBlockRuntime", () => {
   it("invalidates queued writes when an external conflict arrives", async () => {
     const firstWrite = deferred<void>();
     updateFile.mockImplementationOnce(() => firstWrite.promise).mockResolvedValue(undefined);
-    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
+      wrapper: ClientIntlProvider,
+    });
     fireEvent.click(screen.getByText("Hello"));
     const textarea = screen.getByLabelText("Markdown block");
     fireEvent.change(textarea, { target: { value: "First" } });
@@ -1529,6 +1587,21 @@ describe("MarkdownBlockRuntime", () => {
     expect(useEditorStore.getState().isDirty).toBe(false);
   });
 
+  it("blocks edits and native undo only for the duration of a relocation commit", () => {
+    render(<MarkdownBlockRuntime file={file} />);
+    fireEvent.click(screen.getByText("Hello"));
+    const input = screen.getByLabelText("Markdown block");
+    fireEvent.change(input, { target: { value: "Reviewed" } });
+    act(() => useFileStore.setState({ isRelocating: true }));
+    expect(screen.getByTestId("markdown-block-runtime")).toHaveAttribute("inert");
+    act(() => useEditorRefStore.getState().requestUndo?.());
+    expect(screen.getByLabelText("Markdown block")).toHaveValue("Reviewed");
+    act(() => useFileStore.setState({ isRelocating: false }));
+    expect(screen.getByTestId("markdown-block-runtime")).not.toHaveAttribute("inert");
+    act(() => useEditorRefStore.getState().requestUndo?.());
+    expect(screen.getByLabelText("Markdown block")).toHaveValue("Hello");
+  });
+
   it("cancels a pending autosave before a confirmed discard unmounts the Page", async () => {
     const { unmount } = render(<MarkdownBlockRuntime file={file} />);
     fireEvent.click(screen.getByText("Hello"));
@@ -1563,6 +1636,7 @@ describe("MarkdownBlockRuntime", () => {
     });
     expect(updateFile).toHaveBeenCalledTimes(1);
 
+    expect(useEditorStore.getState().isSaving).toBe(true);
     useEditorRefStore.getState().discardPendingChanges?.();
     unmount();
     await act(async () => {
@@ -1572,6 +1646,34 @@ describe("MarkdownBlockRuntime", () => {
     });
 
     expect(updateFile).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState()).toMatchObject({ isSaving: false, isDirty: false });
+  });
+
+  it("does not reload a discarded Page for a late write conflict", async () => {
+    const write = Promise.withResolvers<void>();
+    updateFile.mockImplementationOnce(() => write.promise);
+    const { unmount } = render(<MarkdownBlockRuntime file={file} />);
+    fireEvent.click(screen.getByText("Hello"));
+    fireEvent.change(screen.getByLabelText("Markdown block"), { target: { value: "Old" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(updateFile).toHaveBeenCalledTimes(1);
+
+    useEditorRefStore.getState().discardPendingChanges?.();
+    unmount();
+    const reload = vi
+      .spyOn(useFileStore.getState(), "loadFileContent")
+      .mockResolvedValue(undefined);
+    try {
+      await act(async () => {
+        write.reject(new Error("page_revision_conflict"));
+      });
+      expect(reload).not.toHaveBeenCalled();
+      expect(useEditorStore.getState()).toMatchObject({ isSaving: false, isDirty: false });
+    } finally {
+      reload.mockRestore();
+    }
   });
 
   it("replaces the selected text on Enter and focuses the new block", () => {
@@ -3185,7 +3287,7 @@ describe("MarkdownBlockRuntime", () => {
     }
   });
 
-  it("marks an unresolved wiki link apart and writes the Page it points at when clicked", () => {
+  it("marks an unresolved wiki link apart and writes the Page it points at when clicked", async () => {
     useFileStore.setState({
       updateFile,
       createTransientFile,
@@ -3217,7 +3319,9 @@ describe("MarkdownBlockRuntime", () => {
     expect(unresolved.className).toContain("text-muted-foreground");
     expect(unresolved.className).toContain("decoration-dashed");
 
-    fireEvent.click(unresolved);
+    await act(async () => {
+      fireEvent.click(unresolved);
+    });
 
     // An unresolved link is a Page the author intends to write, so clicking it writes one rather
     // than reporting that it is missing — which was all the click used to do.

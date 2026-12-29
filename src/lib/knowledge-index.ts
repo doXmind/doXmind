@@ -87,6 +87,60 @@ export interface KnowledgeWikiResolver {
 
 export type KnowledgeIndexAdapter = Pick<StorageAdapter, "list" | "read">;
 
+export interface PageReference {
+  id: string;
+  path: string;
+  revision: string | null;
+  line: number;
+  excerpt: string;
+}
+
+/** One row per referring line. Resolve only explicit links, without a workspace-wide mention pass. */
+export async function findPageReferences(
+  adapter: KnowledgeIndexAdapter,
+  targetId: string
+): Promise<PageReference[]> {
+  const pages = await readIndexedPages(adapter);
+  if (!pages.some(({ page }) => page.id === targetId)) throw new Error("Page unavailable");
+  const wikiIndex = buildWikiIndex(
+    pages,
+    (source) => source.page.path,
+    (source) => source.normalizedNames
+  );
+  const references: PageReference[] = [];
+  for (const source of pages) {
+    if (source.page.id === targetId) continue;
+    const links = linksFromPage(source, pages, wikiIndex)
+      .filter((link) => link.status === "resolved" && link.targetId === targetId)
+      .sort(compareLinks);
+    if (!links.length) continue;
+    let line = 1;
+    let start = 0;
+    let lastLine = 0;
+    for (const { range } of links) {
+      const preceding = source.markdown.slice(start, range.from);
+      line += preceding.split(/\r\n|\r|\n/).length - 1;
+      start = range.from;
+      if (lastLine === line) continue;
+      lastLine = line;
+      const before = source.markdown
+        .slice(Math.max(0, start - 90), start)
+        .split(/[\r\n]/)
+        .at(-1);
+      const after = source.markdown.slice(start, start + 150).split(/[\r\n]/, 1)[0];
+      const excerpt = `${before}${after}`.trim();
+      references.push({
+        id: source.page.id,
+        path: source.page.path,
+        revision: source.catalogPage.revision,
+        line,
+        excerpt,
+      });
+    }
+  }
+  return references;
+}
+
 interface IndexedPage {
   page: KnowledgePage;
   catalogPage: WorkspaceCatalogPage;

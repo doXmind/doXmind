@@ -25,6 +25,7 @@ ipcRenderer.on("desktop:event", (_event, message) => {
 
 contextBridge.exposeInMainWorld("__DOXMIND_DESKTOP__", {
   platform,
+  preferences: ipcRenderer.sendSync("preferences:bootstrap"),
   invoke(command, payload = {}) {
     return ipcRenderer.invoke("shell:invoke", command, payload);
   },

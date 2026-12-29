@@ -120,11 +120,124 @@ describe("useFileStore disk workspace", () => {
     window.history.replaceState({}, "", "/editor");
     resetStore();
     useEditorStore.setState({ isDirty: false, isSaving: false });
-    useEditorRefStore.setState({ requestSave: null });
+    useEditorRefStore.setState(useEditorRefStore.getInitialState());
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it.each(["success", "missing"] as const)(
+    "ignores a late workspace scan (%s) after switching roots",
+    async (outcome) => {
+      const scan = Promise.withResolvers<unknown>();
+      invokeMock.mockImplementation(async (command, payload) => {
+        if (command !== "workspace_scan") return;
+        if (payload.root === "/workspace") return scan.promise;
+        return {
+          root: "/next",
+          documents: [{ id: "next", path: "B.md", name: "B.md", title: "B" }],
+        };
+      });
+      const state = useFileStore.getState();
+      const first = state.loadFiles({ silent: true });
+      await state.openFolder("/next");
+      state.setCurrentFile("next");
+      if (outcome === "missing") scan.reject(new Error("Failed to resolve workspace root"));
+      else scan.resolve({ root: "/workspace", documents: [] });
+      await first;
+      expect(useFileStore.getState()).toMatchObject({
+        rootPath: "/next",
+        currentFileId: "next",
+        isSynced: true,
+      });
+    }
+  );
+
+  it("separates in-flight reads with the same id and path in different workspaces", async () => {
+    const read = Promise.withResolvers<unknown>();
+    const file = markdownFile("doc-1", "README.md");
+    invokeMock.mockImplementation(async (command, payload) => {
+      if (command === "workspace_scan")
+        return {
+          root: "/next",
+          documents: [{ id: file.id, path: file.name, name: file.name, title: "README" }],
+        };
+      if (command === "doc_read")
+        return payload.root === "/workspace"
+          ? read.promise
+          : { markdown: "New workspace", meta: {} };
+    });
+    useFileStore.setState({ files: [file] });
+    const state = useFileStore.getState();
+    const previous = state.loadFileContent(file.id);
+    await state.openFolder("/next");
+    await state.loadFileContent(file.id);
+    const current = state.getFile(file.id)?.content;
+    read.resolve({ markdown: "Old workspace", meta: {} });
+    await previous;
+    expect(current).toBe("New workspace");
+    expect(state.getFile(file.id)?.content).toBe("New workspace");
+  });
+
+  it.each(["success", "failure", "properties"] as const)(
+    "isolates a late write (%s) from the same Page id in a new workspace",
+    async (outcome) => {
+      const write = Promise.withResolvers<unknown>();
+      const file = markdownFile("doc-1", "README.md");
+      invokeMock.mockImplementation(async (command) => {
+        if (command === "doc_write_workspace") return write.promise;
+        if (command === "workspace_scan")
+          return {
+            root: "/next",
+            documents: [{ id: file.id, path: file.name, name: file.name, title: "README" }],
+          };
+        if (command === "doc_read")
+          return { markdown: "New workspace", meta: {}, revision: "sha256:new" };
+      });
+      useFileStore.setState({ files: [file] });
+      const state = useFileStore.getState();
+      const pending =
+        outcome === "properties"
+          ? state.updatePageProperties(file.id, { tags: ["old"] })
+          : state.updateFile(file.id, { content: "Old workspace" });
+      await state.openFolder("/next");
+      await state.loadFileContent(file.id);
+      const current = state.getFile(file.id);
+      expect(current?.content).toBe("New workspace");
+
+      if (outcome === "failure") {
+        write.reject(new Error("disk full"));
+        await expect(pending).rejects.toThrow(/disk full/);
+      } else {
+        write.resolve({
+          markdown: "Old workspace",
+          revision: "sha256:old",
+          meta: { id: file.id, tags: ["old"] },
+        });
+        await pending;
+      }
+
+      expect(state.getFile(file.id)).toBe(current);
+      expect(useFileStore.getState().loadedContentIds.has(file.id)).toBe(true);
+    }
+  );
+
+  it("does not activate a Page created in a workspace that has since closed", async () => {
+    const creation = Promise.withResolvers<unknown>();
+    invokeMock.mockImplementation(async (command) =>
+      command === "doc_create" ? creation.promise : undefined
+    );
+    const state = useFileStore.getState();
+    const previous = state.createFile("Draft.md");
+    state.closeOpened();
+    creation.resolve({ id: "old", path: "Draft.md", name: "Draft.md", title: "Draft" });
+    await expect(previous).rejects.toThrow(/previous workspace/i);
+    expect(useFileStore.getState()).toMatchObject({
+      openTarget: "none",
+      files: [],
+      currentFileId: null,
+    });
   });
 
   it("lists real folders and workspace files, and refuses to open one in an editor", async () => {
@@ -641,6 +754,25 @@ describe("useFileStore disk workspace", () => {
     });
   });
 
+  it("does not replace or save an editor changed while another Page is being created", async () => {
+    const requestSave = vi.fn();
+    useEditorRefStore.setState({ requestSave });
+    useFileStore.setState({
+      files: [markdownFile("page-a", "A.md")],
+      currentFileId: "page-a",
+      openTabIds: ["page-a"],
+    });
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command !== "doc_create") throw new Error(command);
+      useEditorStore.setState({ isDirty: true });
+      return { id: "page-b", path: "B.md", name: "B.md", title: "B", documentType: "markdown" };
+    });
+    const id = await useFileStore.getState().createFile("B.md");
+    expect(id).toBe("page-b");
+    expect(requestSave).not.toHaveBeenCalled();
+    expect(useFileStore.getState().currentFileId).toBe("page-a");
+  });
+
   it("creates a new local Page from canonical Markdown without dropping template content", async () => {
     invokeMock.mockImplementation(async (command: string, payload: Record<string, unknown>) => {
       if (command === "doc_create") {
@@ -892,6 +1024,30 @@ describe("useFileStore disk workspace", () => {
 
     expect(useFileStore.getState().currentFileId).toBe(file.id);
     expect(useFileStore.getState().getFile(file.id)?.meta?.id).toBe("authored-duplicate");
+  });
+
+  it("keeps all tabs when a background pane cannot save", async () => {
+    const store = useFileStore.getState();
+    useFileStore.setState({
+      files: [markdownFile("page-a", "A.md"), markdownFile("page-b", "B.md")],
+      currentFileId: "page-a",
+      openTabIds: ["page-a", "page-b"],
+    });
+    const requestSave = vi.fn().mockRejectedValue(new Error("disk full"));
+    useEditorRefStore.getState().registerEditor("background", {
+      fileId: "page-b",
+      hasPendingChanges: () => true,
+      requestSave,
+      requestUndo: vi.fn(),
+      requestRedo: vi.fn(),
+      requestFoldAll: vi.fn(),
+      discardPendingChanges: vi.fn(),
+    });
+    await store.closeOtherTabs("page-a");
+    await store.closeAllTabs();
+    expect(requestSave).toHaveBeenCalledTimes(2);
+    expect(useFileStore.getState().openTabIds).toEqual(["page-a", "page-b"]);
+    expect(useFileStore.getState().currentFileId).toBe("page-a");
   });
 
   it("saves a dirty Page before switching files", async () => {
@@ -1457,6 +1613,55 @@ describe("useFileStore disk workspace", () => {
     );
     expect(useFileStore.getState().getFile("page-1")?.name).toBe("Draft.md");
   });
+
+  it.each(["edit", "switch", "write error"])(
+    "protects the editor while a rename is pending (%s)",
+    async (scenario) => {
+      useFileStore.setState({
+        currentFileId: "page-1",
+        files: [markdownFile("page-1", "Draft.md")],
+      });
+      invokeMock.mockImplementation(async (command: string) => {
+        if (command === "workspace_scan") {
+          return {
+            root: "/workspace",
+            documents: [
+              {
+                id: "page-1",
+                idSource: "frontmatter",
+                path: "Draft.md",
+                name: "Draft.md",
+                title: "Draft",
+                documentType: "markdown",
+              },
+            ],
+          };
+        }
+        if (command === "doc_read") {
+          return { markdown: "", revision: "sha256:draft", meta: { id: "page-1" }, outline: [] };
+        }
+        if (command === "workspace_relocate_page") {
+          expect(useFileStore.getState().isRelocating).toBe(true);
+          throw new Error("disk error");
+        }
+        throw new Error("Unexpected command: " + command);
+      });
+      const confirm = vi.fn(() => {
+        if (scenario === "edit") useEditorStore.setState({ isDirty: true });
+        if (scenario === "switch") useFileStore.getState().closeOpened();
+        return true;
+      });
+      const rename = useFileStore.getState().renameFile("page-1", "Final.md", { confirm });
+      if (scenario === "switch") await rename;
+      else await expect(rename).rejects.toThrow(scenario === "edit" ? "Save" : "disk error");
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(useFileStore.getState().isRelocating).toBe(false);
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "workspace_relocate_page")).toBe(
+        scenario === "write error"
+      );
+      if (scenario === "edit") expect(useEditorStore.getState().isDirty).toBe(true);
+    }
+  );
 
   it("does not rename the Page when its active edits cannot be saved", async () => {
     useEditorRefStore.setState({ requestSave: vi.fn().mockResolvedValue(false) });

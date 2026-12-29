@@ -97,6 +97,7 @@ describe("UnifiedHeader Page safety", () => {
       requestSave: vi.fn(async () => true),
       requestUndo: vi.fn(),
       requestRedo: vi.fn(),
+      hasPendingChanges: () => false,
       requestFoldAll: vi.fn(),
       discardPendingChanges,
     });

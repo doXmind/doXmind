@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/preference-storage";
 
 interface WorkspaceSettingsState {
   /** Folder names skipped when scanning, on top of the built-in list the scanner owns. */
@@ -16,6 +17,7 @@ export const useWorkspaceSettingsStore = create<WorkspaceSettingsState>()(
       setExcludedScanDirs: (dirs) => set({ excludedScanDirs: dirs }),
     }),
     {
+      storage: createJSONStorage(() => preferenceStorage),
       name: "doxmind-workspace-settings",
     }
   )

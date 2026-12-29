@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useTheme } from "next-themes";
+import { preferenceStorage } from "@/lib/preference-storage";
 import { useLayoutStore } from "@/stores/layout-store";
 import { getTheme, getThemesByBaseMode, THEME_LIST } from "@/lib/themes/registry";
 import { applyTheme } from "@/lib/themes/apply-theme";
@@ -21,7 +22,7 @@ interface StoredThemePrefs {
 }
 
 function readStoredThemePrefs(): StoredThemePrefs | null {
-  if (typeof window === "undefined") return null;
+  if (typeof window === "undefined" || window.__DOXMIND_DESKTOP__?.preferences) return null;
   try {
     const raw = localStorage.getItem(THEME_PREFS_KEY);
     if (!raw) return null;
@@ -43,7 +44,7 @@ function readStoredThemePrefs(): StoredThemePrefs | null {
 function readLegacyLayoutThemePrefs(): StoredThemePrefs | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+    const raw = preferenceStorage.getItem(LAYOUT_STORAGE_KEY);
     if (!raw) return null;
 
     const parsed = JSON.parse(raw) as

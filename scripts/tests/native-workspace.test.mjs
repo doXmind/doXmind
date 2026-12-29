@@ -1536,6 +1536,82 @@ test("the scan carries frontmatter aliases, so a Wiki Link resolves without open
   });
 });
 
+test("search reads each Page once and keeps healthy results when another Page is unreadable", async (t) => {
+  await withWorkspace(async (root) => {
+    const invoke = createNativeWorkspaceDispatcher();
+    await fs.writeFile(path.join(root, "00.md"), Buffer.from([0xff, 0xfe]));
+    await fs.writeFile(path.join(root, "A.md"), "---\nid: shared\n---\n预算\n");
+    await fs.writeFile(path.join(root, "B.md"), "---\nid: shared\n---\nother\n");
+    await fs.writeFile(path.join(root, "C.md"), "预算\n");
+    const scan = await invoke("workspace_scan", { root });
+    const read = t.mock.method(fs, "readFile");
+    const query = { root, query: "预算", limit: 2, includeDetails: true };
+    const full = await invoke("workspace_markdown_search", query);
+    assert.equal(read.mock.callCount(), 4);
+    assert.deepEqual(full.skippedPaths, ["00.md"]);
+    assert.equal(full.truncated, false);
+    assert.deepEqual(
+      full.results.map((page) => page.path),
+      ["A.md", "C.md"]
+    );
+    assert.equal(full.results[0].id, scan.documents.find((page) => page.name === "A.md").id);
+    assert.equal(full.results[0].matches[0].line, 1);
+    const partial = await invoke("workspace_markdown_search", { ...query, limit: 1 });
+    assert.equal(partial.truncated, true);
+    assert.deepEqual(partial.results, [full.results[0]]);
+    await assert.rejects(invoke("doc_read", { root, path: "00.md" }), {
+      code: "ERR_PAGE_NOT_UTF8",
+    });
+  });
+});
+
+test("truncation keeps the first Pages by name even when the folder walk sees them last", async () => {
+  await withWorkspace(async (root) => {
+    const invoke = createNativeWorkspaceDispatcher();
+    await fs.mkdir(path.join(root, "Z"));
+    for (const name of ["M.md", "N.md", "O.md", "Z/A.md", "Z/B.md"]) {
+      await fs.writeFile(path.join(root, name), "needle");
+    }
+    const result = await invoke("workspace_markdown_search", {
+      root,
+      query: "needle",
+      limit: 2,
+      includeDetails: true,
+    });
+    assert.deepEqual(
+      result.results.map((page) => page.path),
+      ["Z/A.md", "Z/B.md"]
+    );
+    assert.equal(result.truncated, true);
+  });
+});
+
+test("search skips a denied file without making the workspace snapshot permissive", async (t) => {
+  await withWorkspace(async (root) => {
+    const invoke = createNativeWorkspaceDispatcher();
+    await fs.writeFile(path.join(root, "A.md"), "needle");
+    await fs.writeFile(path.join(root, "B.md"), "needle");
+    const read = fs.readFile;
+    t.mock.method(fs, "readFile", async (name, ...args) => {
+      if (path.basename(name) === "A.md") {
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      }
+      return read(name, ...args);
+    });
+    const result = await invoke("workspace_markdown_search", {
+      root,
+      query: "needle",
+      includeDetails: true,
+    });
+    assert.deepEqual(result.skippedPaths, ["A.md"]);
+    assert.deepEqual(
+      result.results.map((page) => page.name),
+      ["B.md"]
+    );
+    await assert.rejects(invoke("workspace_scan", { root }), { code: "EACCES" });
+  });
+});
+
 test("search reports every hit, at line numbers the editor can actually reach", async () => {
   await withWorkspace(async (root) => {
     const invoke = createNativeWorkspaceDispatcher();
@@ -1880,6 +1956,28 @@ test("a case-only Page rename is a relocation, not a destination collision", asy
       await fs.readFile(path.join(root, "Other.md"), "utf8"),
       "---\nid: other-1\n---\n\nOther\n"
     );
+  });
+});
+
+test("a draft copy is exclusive, preserves the body, and never scans the chosen directory", async (t) => {
+  await withWorkspace(async (root) => {
+    const invoke = createNativeWorkspaceDispatcher();
+    const list = t.mock.method(fs, "readdir");
+    const markdown = "草稿\r\n\r\n[ref]: /unmodified\r\n";
+    const payload = { path: "Draft.markdown", markdown, draftCopy: true };
+    const copy = await invoke("doc_create", { root, payload });
+    assert.equal(copy.path, "Draft.markdown");
+    assert.equal(list.mock.callCount(), 0);
+    await assert.rejects(
+      invoke("doc_create", {
+        root,
+        payload: { ...payload, markdown: "replace", replaceExisting: true },
+      }),
+      /document already exists/
+    );
+    const opened = await invoke("doc_read", { root, path: payload.path });
+    assert.equal(opened.markdown, markdown);
+    assert.deepEqual(await fs.readdir(root), ["Draft.markdown"]);
   });
 });
 

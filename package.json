@@ -40,6 +40,7 @@
     "electron:test-native": "node --test scripts/tests/*.test.mjs",
     "electron:smoke": "node scripts/electron-smoke.mjs",
     "test:electron-gui": "node scripts/electron-gui-acceptance.mjs",
+    "test:electron-continuity": "node scripts/electron-continuity-acceptance.mjs",
     "dist:electron": "node scripts/build-frontend.mjs && electron-builder --publish never"
   },
   "dependencies": {

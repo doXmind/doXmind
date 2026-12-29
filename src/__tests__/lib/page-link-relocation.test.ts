@@ -141,6 +141,36 @@ describe("planPageLinkRelocation", () => {
     expect(adapter.delete).not.toHaveBeenCalled();
   });
 
+  it("keeps Wiki spaces literal and encodes bare Markdown destinations", async () => {
+    const target = pageEntry("target", "Decision.md");
+    const page = pageEntry("plan", "Plan.md");
+    const markdown = "See [[Decision#Release]] here.\r\n\r\n[Read](Decision.md#Release)\r\n";
+    const adapter = adapterFixture(
+      [target, page],
+      new Map([
+        [target.handle.id, content(target, "# Notes\n\n## Release\n", "rev-1")],
+        [page.handle.id, content(page, markdown, "rev-2")],
+      ])
+    );
+
+    const plan = await planPageLinkRelocation(adapter, {
+      pageId: "target",
+      fromPath: "Decision.md",
+      toPath: "Release notes.md",
+    });
+
+    expect(plan.skipped).toEqual([]);
+    expect(plan.writes).toHaveLength(1);
+    expect(plan.writes[0].markdown).toBe(
+      "See [[Release notes#Release]] here.\r\n\r\n[Read](Release%20notes.md#Release)\r\n"
+    );
+    expect(plan.writes[0].replacements[0]).toMatchObject({
+      range: { from: 6, to: 14 },
+      before: "Decision",
+      after: "Release notes",
+    });
+  });
+
   it("repairs an embed target while preserving its marker, fragment, and label", async () => {
     const target = pageEntry("target", "Notes/Target.md");
     const source = pageEntry("source", "Notes/Source.md");

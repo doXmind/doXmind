@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 
 import {
   Check,
+  Link2,
   Copy,
   Download,
   Keyboard,
@@ -35,8 +36,9 @@ import { useTranslations } from "next-intl";
 import { notify } from "@/lib/notifications";
 import { useLayoutStore } from "@/stores/layout-store";
 import { useFileStore } from "@/stores/file-store";
+import { PageReferences } from "./page-references";
 import { useEditorStore } from "@/stores/editor-store";
-import { useEditorRefStore } from "@/stores/editor-ref-store";
+import { pendingEditorIds, useEditorRefStore } from "@/stores/editor-ref-store";
 import { Modal, ModalHeader, ModalFooter } from "@/components/ui/modal";
 import { useDesktopShell } from "@/hooks/use-desktop-shell";
 import { getDisplayName, isExcelFile, isMarkdownFile, isPdfFile } from "@/lib/document-types";
@@ -77,6 +79,9 @@ export function UnifiedHeader() {
   const closeOtherTabs = useFileStore((s) => s.closeOtherTabs);
   const closeAllTabs = useFileStore((s) => s.closeAllTabs);
   const openTarget = useFileStore((s) => s.openTarget);
+  const [referencePage, setReferencePage] = useState<string | null>(null);
+  const rootPath = useFileStore((s) => s.rootPath);
+  useEffect(() => setReferencePage(null), [currentFileId, rootPath]);
   const closeTab = useFileStore((s) => s.closeTab);
   // Hide the sidebar toggle on the welcome screen — there's nothing to show.
   const hasOpenTarget = openTarget !== "none";
@@ -195,10 +200,10 @@ export function UnifiedHeader() {
   const handleCloseTab = (fileId: string) => {
     const file = useFileStore.getState().files.find((candidate) => candidate.id === fileId);
     if (
-      fileId === currentFileId &&
       file &&
       isMarkdownFile(file) &&
-      useEditorStore.getState().isDirty
+      (pendingEditorIds().includes(fileId) ||
+        (fileId === currentFileId && useEditorStore.getState().isDirty))
     ) {
       setCloseRequestId(fileId);
       return;
@@ -211,7 +216,11 @@ export function UnifiedHeader() {
     const activeId = store.currentFileId;
     if (!activeId) return;
     const activeFile = store.files.find((file) => file.id === activeId);
-    if (activeFile && isMarkdownFile(activeFile) && useEditorStore.getState().isDirty) {
+    if (
+      activeFile &&
+      isMarkdownFile(activeFile) &&
+      (pendingEditorIds().includes(activeId) || useEditorStore.getState().isDirty)
+    ) {
       setCloseRequestId(activeId);
       return;
     }
@@ -577,6 +586,12 @@ export function UnifiedHeader() {
                       {formatShortcut("Ctrl+F")}
                     </span>
                   </DropdownMenuItem>
+                  {openTarget === "folder" && currentFile?.storageHandle?.relPath && (
+                    <DropdownMenuItem onClick={() => setReferencePage(currentFile.id)}>
+                      <Link2 className="mr-2 h-4 w-4" />
+                      {t("viewReferences")}
+                    </DropdownMenuItem>
+                  )}
 
                   <DropdownMenuSeparator />
 
@@ -603,6 +618,13 @@ export function UnifiedHeader() {
           </div>
         </div>
       </header>
+      {referencePage && currentFileId === referencePage && rootPath && (
+        <PageReferences
+          root={rootPath}
+          pageId={referencePage}
+          onClose={() => setReferencePage(null)}
+        />
+      )}
 
       <Modal open={!!closeRequestId} onClose={() => setCloseRequestId(null)}>
         <ModalHeader onClose={() => setCloseRequestId(null)}>{t("closeUnsavedTitle")}</ModalHeader>
