@@ -1,3 +1,16 @@
+export function countMarkdownWords(markdown: string): number {
+  const text = markdown.replace(/^#{1,6}\s+/gm, "").trim();
+  if (!text) return 0;
+  const cjk = text.match(
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu
+  );
+  const words = text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) ?? [];
+  const nonCjkWords = words.filter(
+    (word) => !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(word)
+  );
+  return (cjk?.length ?? 0) + nonCjkWords.length;
+}
+
 /** Exact source exposed to a Block editor, excluding its authored Page separator. */
 export function editableMarkdownBlockSource(raw: string): string {
   const separator = raw.match(/((?:\r\n|\n|\r)(?:[ \t]*(?:\r\n|\n|\r))*[ \t]*)$/)?.[1];

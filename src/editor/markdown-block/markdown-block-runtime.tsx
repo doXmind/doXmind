@@ -3,6 +3,7 @@
 import { ChevronDown, ClipboardCopy, Copy, Trash2 } from "lucide-react";
 import {
   type CSSProperties,
+  type ReactElement,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -14,6 +15,7 @@ import {
   useState,
   useId,
 } from "react";
+import { shallow } from "zustand/vanilla/shallow";
 
 import {
   isMarkdownSourceOnlyBlockKind,
@@ -45,6 +47,7 @@ import {
   type MarkdownInlineFormat,
 } from "@/editor/markdown-block/markdown-inline-format";
 import {
+  countMarkdownWords,
   editableMarkdownBlockSource,
   hiddenMarkdownBlockIds,
   isMarkdownFoldable,
@@ -362,7 +365,6 @@ export function MarkdownBlockRuntime({
     width: number;
     height: number;
   } | null>(null);
-  const [blockSelectionAnnouncement, setBlockSelectionAnnouncement] = useState("");
   // The drag image lives in `document.body` because Chromium will not snapshot a detached node, so
   // it has to be torn down explicitly — including when the editor unmounts mid-drag.
   useEffect(
@@ -590,20 +592,19 @@ export function MarkdownBlockRuntime({
   }, [file.id, storageGeneration]);
 
   const outlineHeadings = useMemo<PageOutlineItem[]>(() => {
-    const headings = snapshot.blocks.flatMap((block) => {
-      if (block.kind !== "heading" || !block.level || block.level > 3) return [];
+    const headings: PageOutlineItem[] = [];
+    for (const block of snapshot.blocks) {
+      if (block.kind !== "heading" || !block.level || block.level > 3) continue;
       const text = editableMarkdownBlockSource(block.raw)
         .replace(/^#{1,6}[ \t]+/, "")
         .trim();
-      return [
-        {
-          id: block.id,
-          level: block.level,
-          text: text || "Untitled",
-          pos: block.from,
-        },
-      ];
-    });
+      headings.push({
+        id: block.id,
+        level: block.level,
+        text: text || "Untitled",
+        pos: block.from,
+      });
+    }
     return headings.length >= 2 ? headings : [];
   }, [snapshot.blocks]);
 
@@ -614,16 +615,18 @@ export function MarkdownBlockRuntime({
   const searchMatches = findResult.matches;
   const selectedBlockIdSet = useMemo(
     () =>
-      new Set(
-        blockSelection
-          ? expandSelectedListSubtrees(
-              snapshot.blocks,
-              selectedBlockIds(snapshot.blocks, blockSelection)
-            )
-          : []
-      ),
+      blockSelection
+        ? new Set(selectedBlockIdsWithSubtrees(snapshot.blocks, blockSelection))
+        : null,
     [blockSelection, snapshot.blocks]
   );
+  const selectedCount = selectedBlockIdSet?.size ?? 0;
+  const blockSelectionAnnouncement =
+    selectedCount === 0
+      ? ""
+      : selectedCount === 1
+        ? "1 block selected"
+        : `${selectedCount} blocks selected`;
 
   useEffect(() => {
     if (!isSearchBarOpen) {
@@ -719,6 +722,14 @@ export function MarkdownBlockRuntime({
     if (fileIdRef.current !== file.id) return;
     // One outline rail, one Page: the inactive pane would otherwise relabel it with its headings.
     if (!isActivePane) return;
+    const published = usePageSessionStore.getState().outlineSession;
+    // Empty outlines are identical while typing, but a new Page or pane owns a new navigator.
+    if (
+      !outlineHeadings.length &&
+      published?.navigateTo === navigateToOutline &&
+      !published.headings.length
+    )
+      return;
     publishOutline({
       pageId: file.id,
       headings: outlineHeadings,
@@ -1206,6 +1217,7 @@ export function MarkdownBlockRuntime({
     lastSavedMarkdownRef.current = markdown;
     externalMarkdownRef.current = null;
     setSnapshot(next);
+    setFoldedBlockIds(new Set());
     setActiveBlockId(file.id.startsWith(TRANSIENT_ID_PREFIX) ? (next.blocks[0]?.id ?? null) : null);
     setBlockSelection(null);
     setPendingSelection(null);
@@ -1566,18 +1578,6 @@ export function MarkdownBlockRuntime({
     return () => document.removeEventListener("pointerdown", releaseCaret, true);
   }, []);
 
-  useEffect(() => {
-    if (!blockSelection) {
-      setBlockSelectionAnnouncement("");
-      return;
-    }
-    const count = selectedBlockIdsWithSubtrees(
-      documentRef.current.getSnapshot().blocks,
-      blockSelection
-    ).length;
-    setBlockSelectionAnnouncement(count === 1 ? "1 block selected" : `${count} blocks selected`);
-  }, [blockSelection, snapshot.revision]);
-
   /**
    * Where to float the Block-selection toolbar: above the union of the selected rows.
    *
@@ -1589,39 +1589,6 @@ export function MarkdownBlockRuntime({
     left: number;
     count: number;
   } | null>(null);
-
-  // Every row's accessible name, written straight to the DOM.
-  //
-  // The name ends in the Block's ordinal ("Text, block 5 of 200"), which is how a screen reader
-  // reading the Page in browse mode knows where it is. That ordinal changes on *every* row the
-  // moment a Block is inserted or removed, so passing it as a prop invalidated `sameRowProps` for
-  // all N rows and made each one rebuild its editing projection and inline parse: one Enter on a
-  // 600-Block Page re-rendered 601 rows. Writing the attribute here costs N `setAttribute` calls
-  // and no React render at all — `aria-label` takes no part in style or layout, and Chrome only
-  // materialises the accessibility tree once an assistive technology attaches.
-  //
-  // This is the sole writer. `MarkdownBlockRow` deliberately renders no `aria-label`, so React
-  // never clobbers what this sets when a row re-renders for an unrelated reason.
-  // The effect runs on every commit, because `snapshot.blocks` is a fresh array per keystroke, so
-  // each name is compared before it is written: typing changes a Block's text but not its name, and
-  // an unchanged name must not cost a DOM write. `getAttribute` is a string lookup — no style, no
-  // layout — which leaves a keystroke writing nothing at all and a split writing only the names
-  // that actually moved.
-  useLayoutEffect(() => {
-    const host = documentElementRef.current;
-    if (!host) return;
-    const rows = host.querySelectorAll<HTMLElement>(":scope > [data-native-block-row]");
-    // Folded rows are unmounted, so this has to enumerate what is on screen: pairing against the
-    // whole document would name every row after the wrong Block from the first fold onwards.
-    const visible = snapshot.blocks.filter((block) => !hiddenBlocks.has(block.id));
-    const count = visible.length;
-    visible.forEach((block, index) => {
-      const row = rows[index];
-      if (!row) return;
-      const name = `${blockTypeLabel(block)}, block ${index + 1} of ${count}`;
-      if (row.getAttribute("aria-label") !== name) row.setAttribute("aria-label", name);
-    });
-  }, [snapshot.blocks, hiddenBlocks]);
 
   // A caret can arrive inside a folded range — a search result, a Wiki Link, an undo — and a
   // Block with no row cannot be edited or even seen. Opening the anchors that hide it is the only
@@ -1643,22 +1610,20 @@ export function MarkdownBlockRuntime({
   // be read, and reading layout from a render pass is how you get a frame of stale geometry.
   useEffect(() => {
     const host = documentElementRef.current;
-    if (!blockSelection || marqueeRect || !host || typeof CSS === "undefined") {
-      setBlockSelectionToolbar(null);
-      return;
-    }
-    const ids = selectedBlockIdsWithSubtrees(
-      documentRef.current.getSnapshot().blocks,
-      blockSelection
-    );
-    if (ids.length < 2) {
+    if (
+      !selectedBlockIdSet ||
+      selectedBlockIdSet.size < 2 ||
+      marqueeRect ||
+      !host ||
+      typeof CSS === "undefined"
+    ) {
       setBlockSelectionToolbar(null);
       return;
     }
     let top = Number.POSITIVE_INFINITY;
     let left = Number.POSITIVE_INFINITY;
     let right = Number.NEGATIVE_INFINITY;
-    for (const id of ids) {
+    for (const id of selectedBlockIdSet) {
       const rect = host
         .querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`)
         ?.getBoundingClientRect();
@@ -1669,11 +1634,10 @@ export function MarkdownBlockRuntime({
     }
     setBlockSelectionToolbar(
       Number.isFinite(top) && Number.isFinite(left)
-        ? { top, left: (left + right) / 2, count: ids.length }
+        ? { top, left: (left + right) / 2, count: selectedBlockIdSet.size }
         : null
     );
-    // `snapshot.revision` keeps the measurement fresh after a bulk command reflows the rows.
-  }, [blockSelection, marqueeRect, snapshot.revision]);
+  }, [selectedBlockIdSet, marqueeRect]);
 
   const applyBlockSelectionCommand = useCallback(
     (command: MarkdownBlockCommand, selectedLength = 1) => {
@@ -2881,7 +2845,6 @@ export function MarkdownBlockRuntime({
   const pageFrameStyle = {
     "--editor-outline-gutter": `${reservedRightInset}px`,
   } as CSSProperties;
-  const wordCount = countWords(snapshot.markdown);
   const currentSearchMatch = searchMatches[currentSearchIndex];
   // Derived from the match itself. Requiring `pendingSelection` to still equal it meant the
   // highlight vanished the moment the selection was consumed — which is immediately — so the
@@ -2968,6 +2931,138 @@ export function MarkdownBlockRuntime({
     }
     setCurrentSearchIndex(0);
   };
+
+  // A text edit shifts the source spans below it. The rows there still have identical
+  // props, so reuse the elements themselves instead of reconstructing and comparing every
+  // handler on every row. Commit the cache only after React accepts this render.
+  const sharedProps = {
+    autoFocusEditor: !isSearchBarOpen,
+    onActivate: handleActivate,
+    onSelectBlock: handleSelectBlock,
+    onBlockSelectionKeyDown: handleBlockSelectionKeyDown,
+    onExtendSelectionToBlock: extendSelectionToBlock,
+    onChange: handleChange,
+    onPaste: handlePaste,
+    onApplyInlineFormat: handleApplyInlineFormat,
+    onEditLink: handleEditLink,
+    onSelectCellRange: handleSelectCellRange,
+    onImportImages: importImages,
+    onCompositionStart: handleCompositionStart,
+    onCompositionEnd: handleCompositionEnd,
+    onSplit: handleSplit,
+    onMergeBackward: handleMergeBackward,
+    onMergeForward: mergeForward,
+    onSetCodeLanguage: setCodeLanguage,
+    onInsertAfter: handleInsertAfter,
+    onCopyMarkdown: handleCopyBlockMarkdown,
+    onDuplicate: handleDuplicateBlock,
+    onDelete: handleDeleteBlock,
+    onSetTaskChecked: handleSetTaskChecked,
+    onMove: handleMoveBlock,
+    onIndent: handleIndent,
+    onToggleFold: toggleFold,
+    onSuggestWikiLinks: suggestWikiLinks,
+    onInsertWikiLink: handleInsertWikiLink,
+    onNavigate: navigateBlock,
+    onSetKind: setBlockKind,
+    onUndo: undo,
+    onRedo: redo,
+    onDragStart: startBlockDrag,
+    onDragEnd: clearBlockDrag,
+    onRunSlashCommand: handleRunSlashCommand,
+    wikiEmbedContext,
+    collectionContext,
+    imageContext,
+  };
+  const rowState = {
+    ...sharedProps,
+    activeBlockId,
+    blockSelection,
+    pendingSelection,
+    searchHighlight,
+    foldedBlockIds,
+  };
+  const lastRows = useRef<{
+    state: typeof rowState;
+    blocks: typeof snapshot.blocks;
+    wordCounts: number[];
+    rows: (ReactElement | null)[];
+  } | null>(null);
+  const previous = lastRows.current;
+  const reuseRows =
+    previous &&
+    shallow(previous.state, rowState) &&
+    sameParagraphLayout(previous.blocks, snapshot.blocks);
+  // Source blocks meet at line boundaries, so the whole Page count is additive.
+  // Include folded rows and retain counts only for the previous committed snapshot.
+  const wordCounts: number[] = [];
+  const rows = snapshot.blocks.map((block, index) => {
+    const unchanged = previous?.blocks[index]?.raw === block.raw;
+    wordCounts.push(unchanged ? previous.wordCounts[index] : countMarkdownWords(block.raw));
+    if (reuseRows && unchanged) return previous.rows[index];
+    // Unmounted, not hidden: row spacing is an adjacent-sibling rule, so a
+    // `display: none` row would still separate the two rows around it.
+    if (hiddenBlocks.has(block.id)) return null;
+    const active = activeBlockId === block.id;
+    const keyboardEntry = !activeBlockId && !blockSelection && index === 0;
+    const blockSelectionFocus = blockSelection?.focusId === block.id;
+    return (
+      <MarkdownBlockRow
+        key={block.id}
+        {...sharedProps}
+        block={block}
+        listOrdinal={listOrdinals.get(block.id)}
+        canMoveUp={index > 0}
+        canMoveDown={index < snapshot.blocks.length - 1}
+        active={active}
+        searchHighlight={searchHighlight?.blockId === block.id ? searchHighlight : undefined}
+        keyboardEntry={keyboardEntry}
+        blockSelected={selectedBlockIdSet?.has(block.id) ?? false}
+        blockSelectionFocus={blockSelectionFocus}
+        selection={pendingSelection?.blockId === block.id ? pendingSelection : undefined}
+        foldState={
+          isMarkdownFoldable(snapshot.blocks, index)
+            ? foldedBlockIds.has(block.id)
+              ? "folded"
+              : "unfolded"
+            : "none"
+        }
+      />
+    );
+  });
+  const wordCount = wordCounts.reduce((sum, count) => sum + count, 0);
+  useLayoutEffect(() => {
+    lastRows.current = { state: rowState, blocks: snapshot.blocks, wordCounts, rows };
+  });
+
+  // Every row's accessible name, written straight to the DOM.
+  //
+  // The name ends in the Block's ordinal ("Text, block 5 of 200"), which is how a screen reader
+  // reading the Page in browse mode knows where it is. That ordinal changes on *every* row the
+  // moment a Block is inserted or removed, so passing it as a prop invalidated `sameRowProps` for
+  // all N rows and made each one rebuild its editing projection and inline parse: one Enter on a
+  // 600-Block Page re-rendered 601 rows. Writing the attribute here costs N `setAttribute` calls
+  // and no React render at all — `aria-label` takes no part in style or layout, and Chrome only
+  // materialises the accessibility tree once an assistive technology attaches.
+  //
+  // This is the sole writer. `MarkdownBlockRow` deliberately renders no `aria-label`, so React
+  // never clobbers what this sets when a row re-renders for an unrelated reason.
+  useLayoutEffect(() => {
+    if (reuseRows) return;
+    const host = documentElementRef.current;
+    if (!host) return;
+    const rows = host.querySelectorAll<HTMLElement>(":scope > [data-native-block-row]");
+    // Folded rows are unmounted, so this has to enumerate what is on screen: pairing against the
+    // whole document would name every row after the wrong Block from the first fold onwards.
+    const visible = snapshot.blocks.filter((block) => !hiddenBlocks.has(block.id));
+    const count = visible.length;
+    visible.forEach((block, index) => {
+      const row = rows[index];
+      if (!row) return;
+      const name = `${blockTypeLabel(block)}, block ${index + 1} of ${count}`;
+      if (row.getAttribute("aria-label") !== name) row.setAttribute("aria-label", name);
+    });
+  }, [snapshot.blocks, hiddenBlocks, reuseRows]);
 
   return (
     <div
@@ -3297,77 +3392,7 @@ export function MarkdownBlockRuntime({
               {blockSelectionAnnouncement}
             </span>
             <MarkdownWikiLinkContext.Provider value={wikiLinkServices}>
-              {snapshot.blocks.map((block, index) => {
-                // Unmounted, not hidden: row spacing is an adjacent-sibling rule, so a
-                // `display: none` row would still separate the two rows around it.
-                if (hiddenBlocks.has(block.id)) return null;
-                const active = activeBlockId === block.id;
-                const keyboardEntry = !activeBlockId && !blockSelection && index === 0;
-                const blockSelectionFocus = blockSelection?.focusId === block.id;
-                return (
-                  <MarkdownBlockRow
-                    key={block.id}
-                    block={block}
-                    listOrdinal={listOrdinals.get(block.id)}
-                    canMoveUp={index > 0}
-                    canMoveDown={index < snapshot.blocks.length - 1}
-                    active={active}
-                    autoFocusEditor={!isSearchBarOpen}
-                    searchHighlight={
-                      searchHighlight?.blockId === block.id ? searchHighlight : undefined
-                    }
-                    keyboardEntry={keyboardEntry}
-                    blockSelected={selectedBlockIdSet.has(block.id)}
-                    blockSelectionFocus={blockSelectionFocus}
-                    selection={
-                      pendingSelection?.blockId === block.id ? pendingSelection : undefined
-                    }
-                    onActivate={handleActivate}
-                    onSelectBlock={handleSelectBlock}
-                    onBlockSelectionKeyDown={handleBlockSelectionKeyDown}
-                    onExtendSelectionToBlock={extendSelectionToBlock}
-                    onChange={handleChange}
-                    onPaste={handlePaste}
-                    onApplyInlineFormat={handleApplyInlineFormat}
-                    onEditLink={handleEditLink}
-                    onSelectCellRange={handleSelectCellRange}
-                    onImportImages={importImages}
-                    onCompositionStart={handleCompositionStart}
-                    onCompositionEnd={handleCompositionEnd}
-                    onSplit={handleSplit}
-                    onMergeBackward={handleMergeBackward}
-                    onMergeForward={mergeForward}
-                    onSetCodeLanguage={setCodeLanguage}
-                    onInsertAfter={handleInsertAfter}
-                    onCopyMarkdown={handleCopyBlockMarkdown}
-                    onDuplicate={handleDuplicateBlock}
-                    onDelete={handleDeleteBlock}
-                    onSetTaskChecked={handleSetTaskChecked}
-                    onMove={handleMoveBlock}
-                    onIndent={handleIndent}
-                    foldState={
-                      isMarkdownFoldable(snapshot.blocks, index)
-                        ? foldedBlockIds.has(block.id)
-                          ? "folded"
-                          : "unfolded"
-                        : "none"
-                    }
-                    onToggleFold={toggleFold}
-                    onSuggestWikiLinks={suggestWikiLinks}
-                    onInsertWikiLink={handleInsertWikiLink}
-                    onNavigate={navigateBlock}
-                    onSetKind={setBlockKind}
-                    onUndo={undo}
-                    onRedo={redo}
-                    onDragStart={startBlockDrag}
-                    onDragEnd={clearBlockDrag}
-                    onRunSlashCommand={handleRunSlashCommand}
-                    wikiEmbedContext={wikiEmbedContext}
-                    collectionContext={collectionContext}
-                    imageContext={imageContext}
-                  />
-                );
-              })}
+              {rows}
             </MarkdownWikiLinkContext.Provider>
             <div
               aria-hidden
@@ -3398,19 +3423,6 @@ export function MarkdownBlockRuntime({
       </div>
     </div>
   );
-}
-
-function countWords(markdown: string): number {
-  const text = markdown.replace(/^#{1,6}\s+/gm, "").trim();
-  if (!text) return 0;
-  const cjk = text.match(
-    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu
-  );
-  const words = text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) ?? [];
-  const nonCjkWords = words.filter(
-    (word) => !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(word)
-  );
-  return (cjk?.length ?? 0) + nonCjkWords.length;
 }
 
 function selectedBlockIds(
@@ -3744,6 +3756,27 @@ function BlockSelectionToolbar({
         Delete
       </button>
     </div>
+  );
+}
+
+// Only paragraph text may differ. List ordinals, fold ranges and accessible names
+// can all depend on neighboring Blocks, so structural edits take the full path.
+function sameParagraphLayout(
+  previous: readonly MarkdownBlockView[],
+  next: readonly MarkdownBlockView[]
+): boolean {
+  if (previous === next) return true;
+  return (
+    previous.length === next.length &&
+    next.every((block, index) => {
+      const before = previous[index];
+      return (
+        block.id === before.id &&
+        block.kind === before.kind &&
+        block.depth === before.depth &&
+        (block.kind === "paragraph" || block.raw === before.raw)
+      );
+    })
   );
 }
 

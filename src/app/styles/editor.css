@@ -1,5 +1,13 @@
 /* Native source-backed Markdown Block editor. */
 
+@media screen {
+  /* Flex already sets the scroll port's size. Without containment Blink measures
+     the whole Page for scrollbars on each edit. Print still needs its full height. */
+  [data-native-markdown-scroll] {
+    contain: size;
+  }
+}
+
 .editor-page-frame {
   /* The native row controls sit 40px left of the source Block. */
   --editor-page-x: 4rem;

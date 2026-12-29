@@ -3,6 +3,43 @@ import { describe, expect, it } from "vitest";
 import { MarkdownBlockDocument } from "@/editor/markdown-block/markdown-block-document";
 
 describe("MarkdownBlockDocument", () => {
+  it("builds one snapshot per revision across typing, undo and redo", () => {
+    const source = "正文😀\r\n\r\n- [x] 完成\r\n";
+    const page = MarkdownBlockDocument.fromMarkdown(source);
+    const original = page.getSnapshot();
+    expect(page.getSnapshot()).toBe(original);
+    const { snapshot } = page.apply({
+      type: "replaceText",
+      blockId: original.blocks[0].id,
+      range: { from: 2, to: 2 },
+      text: "中",
+    });
+    expect(snapshot).not.toBe(original);
+    expect(page.getSnapshot()).toBe(snapshot);
+    expect(original.markdown).toBe(source);
+    expect(snapshot.markdown).toBe("正文中😀\r\n\r\n- [x] 完成\r\n");
+    expect(snapshot.blocks[1].checked).toBe(true);
+    expect(snapshot.blocks[1].from).toBe(original.blocks[1].from + 1);
+    const undone = page.undo();
+    expect(undone.markdown).toBe(source);
+    expect(page.getSnapshot()).toBe(undone);
+    const redone = page.redo();
+    expect(redone.markdown).toBe(snapshot.markdown);
+    expect(page.getSnapshot()).toBe(redone);
+  });
+
+  it("prevents callers from mutating the snapshot shared by the editor and save", () => {
+    const page = MarkdownBlockDocument.fromMarkdown("正文\r\n");
+    const snapshot = page.getSnapshot();
+    expect.soft(Reflect.set(snapshot, "markdown", "replaced")).toBe(false);
+    expect.soft(Reflect.set(snapshot.blocks[0], "from", 99)).toBe(false);
+    expect.soft(Reflect.set(snapshot.blocks, "length", 0)).toBe(false);
+    expect(page.getSnapshot()).toMatchObject({
+      markdown: "正文\r\n",
+      blocks: [{ from: 0, raw: "正文\r\n" }],
+    });
+  });
+
   it("classifies valid and invalid Collection definitions as exact source-only blocks", () => {
     const valid =
       '```doxmind-collection\r\n{"version":1,"view":"table","filters":[],"columns":["status"],"sort":[]}\r\n```\r\n\r\n';

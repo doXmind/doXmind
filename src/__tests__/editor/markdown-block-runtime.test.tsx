@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { act, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * Which Blocks were re-rendered, observed through the editing projection every row builds.
  *
  * A row keeps its projection in a `useMemo` keyed on `block`, and `getSnapshot()` hands out a fresh
- * Block object on every call — so a row that actually re-renders always lands here, and a row the
+ * Block object on every revision — so a row that actually re-renders always lands here, and a row the
  * memo skips never does. This is how the "typing does not touch the other rows" test pins the
  * mechanism; a wall-clock assertion would be flaky.
  */
@@ -25,6 +26,7 @@ vi.mock("@/editor/markdown-block/block-editing-projection", async (importOrigina
   };
 });
 
+import * as blockSource from "@/editor/markdown-block/markdown-block-source";
 import { MarkdownBlockDocument } from "@/editor/markdown-block/markdown-block-document";
 import { ClientIntlProvider } from "@/i18n/intl-provider";
 import {
@@ -283,6 +285,23 @@ describe("MarkdownBlockRuntime", () => {
     await openBlockMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Unfold section" }));
     expect(screen.getByText("under one")).toBeInTheDocument();
+  });
+
+  it("does not carry a folded section into another Page with the same Block ids", () => {
+    const { rerender } = render(
+      <MarkdownBlockRuntime file={{ ...file, content: "# Title\n\nAlpha\n" }} />
+    );
+    act(() => useEditorRefStore.getState().requestFoldAll?.(true));
+    expect(screen.queryByText("Alpha")).toBeNull();
+    rerender(
+      <MarkdownBlockRuntime file={{ ...file, id: "page-2", content: "# Title\n\nBeta\n" }} />
+    );
+    expect(screen.getByText("Beta")).toBeVisible();
+    expect(screen.getByText("Beta").closest("[data-native-block-row]")).toHaveAttribute(
+      "aria-label",
+      "Text, block 2 of 2"
+    );
+    expect(updateFile).not.toHaveBeenCalled();
   });
 
   it("reveals a folded section when the caret is sent inside it", async () => {
@@ -1394,6 +1413,15 @@ describe("MarkdownBlockRuntime", () => {
     expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
     expect(screen.getByLabelText("Markdown block")).toHaveValue("Next steps");
     expect(usePageSessionStore.getState().outlineSession?.activeId).toBe("block-2");
+  });
+
+  it("publishes a new outline session when switching between two Pages without headings", () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    rerender(<MarkdownBlockRuntime file={{ ...file, id: "page-2", content: "Other" }} />);
+    expect(usePageSessionStore.getState().outlineSession).toMatchObject({
+      pageId: "page-2",
+      headings: [],
+    });
   });
 
   it("replaces and clears the native outline session on Page switch and unmount", () => {
@@ -3297,6 +3325,76 @@ describe("MarkdownBlockRuntime", () => {
       [...container.querySelectorAll("[data-native-block-row]")].map((row) => row.textContent)
     ).toEqual([expect.stringContaining("First"), expect.stringContaining("Second")]);
   });
+  it("limits row preparation and accessible label reads to the edited paragraph in a long Page", () => {
+    const lines = Array.from(
+      { length: 200 },
+      (_, index) => `这是第 ${index + 1} 段，记录今天的工作。`
+    );
+    const content = lines.join("\r\n\r\n") + "\r\n";
+    const commits = vi.fn();
+    const { container } = render(
+      <Profiler id="long-page" onRender={commits}>
+        <MarkdownBlockRuntime file={{ ...file, content }} />
+      </Profiler>
+    );
+    fireEvent.click(screen.getByText(lines[80]));
+    const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+    const host = container.querySelector<HTMLElement>("[data-native-markdown-document]")!;
+    const rows = host.querySelectorAll<HTMLElement>("[data-native-block-row]");
+    expect(rows).toHaveLength(lines.length);
+    expect(rows[80]).toHaveAttribute("aria-label", "Text, block 81 of 200");
+
+    const before = blockSource.countMarkdownWords(content);
+    expect(screen.getByText(`${before} words`)).toBeVisible();
+    const count = vi.spyOn(blockSource, "countMarkdownWords");
+    const folds = vi.spyOn(blockSource, "isMarkdownFoldable");
+    const scan = vi.spyOn(host, "querySelectorAll");
+    const outline = vi.fn();
+    const stop = usePageSessionStore.subscribe(outline);
+    commits.mockClear();
+    projectedBlockSources.length = 0;
+    try {
+      fireEvent.change(field, { target: { value: lines[80] + "中" } });
+      expect(screen.getByText(`${before + 1} words`)).toBeVisible();
+      expect.soft(count.mock.calls.map(([raw]) => raw.length)).toEqual([field.value.length + 4]);
+      expect.soft(outline).not.toHaveBeenCalled();
+      expect.soft(commits).toHaveBeenCalledTimes(1);
+      expect(field).toHaveFocus();
+      expect(field.value).toBe(lines[80] + "中");
+      expect(projectedBlockSources.every((source) => source.startsWith(lines[80]))).toBe(true);
+      expect.soft(folds.mock.calls.length).toBeLessThanOrEqual(1);
+      expect
+        .soft(scan.mock.calls.filter(([selector]) => selector.includes("data-native-block-row")))
+        .toHaveLength(0);
+    } finally {
+      stop();
+      count.mockRestore();
+      folds.mockRestore();
+      scan.mockRestore();
+    }
+
+    // A change of kind must still update both the row and its accessible name.
+    fireEvent.change(field, { target: { value: "## 标题" } });
+    expect(rows[80]).toHaveAttribute("aria-label", "Heading 2, block 81 of 200");
+    expect(field).toHaveValue("标题");
+  }, 30000);
+
+  it("keeps the whole Page word count through folding, edits and undo", async () => {
+    const content = "# Plan\n\n第一段😀\n\n## One-two\n\nI’m here 123";
+    render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+    expect(screen.getByText("8 words")).toBeVisible();
+    await openBlockMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fold section" }));
+    expect(screen.queryByText("第一段😀")).toBeNull();
+    expect(screen.getByText("8 words")).toBeVisible();
+    fireEvent.click(screen.getByText("Plan"));
+    const field = screen.getByLabelText("Markdown block");
+    fireEvent.change(field, { target: { value: "今日计划" } });
+    expect(screen.getByText("11 words")).toBeVisible();
+    act(() => useEditorRefStore.getState().requestUndo?.());
+    expect(screen.getByText("8 words")).toBeVisible();
+  });
+
   it("re-renders only the edited Block when a keystroke lands in a long Page", () => {
     const markdown = `${Array.from({ length: 24 }, (_, index) => `Paragraph ${index + 1}.`).join(
       "\n\n"

@@ -30,21 +30,21 @@ export type MarkdownBlockKind =
 const nativeBlockLexer = new Marked({ gfm: true });
 
 export interface MarkdownBlockView {
-  id: string;
-  kind: MarkdownBlockKind;
-  level?: 1 | 2 | 3 | 4 | 5 | 6;
-  depth?: number;
-  from: number;
-  to: number;
-  raw: string;
-  editable: boolean;
-  checked?: boolean;
+  readonly id: string;
+  readonly kind: MarkdownBlockKind;
+  readonly level?: 1 | 2 | 3 | 4 | 5 | 6;
+  readonly depth?: number;
+  readonly from: number;
+  readonly to: number;
+  readonly raw: string;
+  readonly editable: boolean;
+  readonly checked?: boolean;
 }
 
 export interface MarkdownBlockSnapshot {
-  revision: number;
-  markdown: string;
-  blocks: readonly MarkdownBlockView[];
+  readonly revision: number;
+  readonly markdown: string;
+  readonly blocks: readonly MarkdownBlockView[];
 }
 
 export interface Utf16Range {
@@ -229,6 +229,7 @@ export class MarkdownBlockDocument {
   private static readonly HISTORY_LIMIT = 200;
 
   private revision = 0;
+  private snapshot?: MarkdownBlockSnapshot;
   private markdown: string;
   private blocks: MarkdownBlockSpan[];
   private nextBlockNumber: number;
@@ -268,12 +269,18 @@ export class MarkdownBlockDocument {
   }
 
   getSnapshot(): MarkdownBlockSnapshot {
-    const blocks = this.blocks.map((block) => blockViewFromSpan(this.markdown, block));
-    return {
-      revision: this.revision,
-      markdown: this.markdown,
-      blocks,
-    };
+    // All source changes, including undo and redo, advance the revision.
+    if (this.snapshot?.revision !== this.revision) {
+      const blocks = this.blocks.map((block) =>
+        Object.freeze(blockViewFromSpan(this.markdown, block))
+      );
+      this.snapshot = Object.freeze({
+        revision: this.revision,
+        markdown: this.markdown,
+        blocks: Object.freeze(blocks),
+      });
+    }
+    return this.snapshot;
   }
 
   /**
@@ -2131,11 +2138,10 @@ function spansFromSources(blocks: MarkdownBlockSource[]): MarkdownBlockSpan[] {
 
 function blockViewFromSpan(markdown: string, block: MarkdownBlockSpan): MarkdownBlockView {
   const raw = markdown.slice(block.from, block.to);
-  const listItem = listItemSyntax(raw, block.depth !== undefined);
   return {
     ...block,
     level: block.kind === "heading" ? headingLevel(raw) : undefined,
-    checked: listItem?.checked,
+    checked: block.kind === "task_list_item" ? listItemSyntax(raw, true)?.checked : undefined,
     raw,
   };
 }

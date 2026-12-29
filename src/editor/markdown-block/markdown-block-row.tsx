@@ -2226,7 +2226,7 @@ function sameRowSelection(
 /**
  * Whether a row can skip re-rendering.
  *
- * `MarkdownBlockDocument.getSnapshot()` rebuilds every Block view on every call, so each row's
+ * Each document revision rebuilds every Block view, so each row's
  * `block` is a fresh object after every keystroke and a plain shallow `memo` could never skip
  * anything: one character re-ran `createBlockEditingProjection` and `projectMarkdownInline` for all
  * N rows, which is why typing latency grew with document length.
