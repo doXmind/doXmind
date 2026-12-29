@@ -64,13 +64,12 @@ interface CaretReport {
   readonly caret: number | null;
 }
 
-/** What holds the caret, read from whichever kind of surface it turned out to be. */
+// A grid or toggle mounts its own input after the previous row gives up focus.
+// Wait for that handoff, then measure once, even if the wrong cell took focus.
 async function caretReport(page: Page): Promise<CaretReport> {
-  return page.evaluate(() => {
-    const element = document.activeElement;
-    if (!(element instanceof HTMLElement) || !element.hasAttribute("data-native-block-editor")) {
-      return { label: null, region: null, text: "", caret: null };
-    }
+  const editor = page.locator("[data-native-block-editor]:focus");
+  await expect(editor).toHaveCount(1, { timeout: 1_000 });
+  return editor.evaluate((element) => {
     if (element instanceof HTMLTextAreaElement) {
       return {
         label: element.getAttribute("aria-label"),
