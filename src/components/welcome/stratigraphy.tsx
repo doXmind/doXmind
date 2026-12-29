@@ -1,28 +1,11 @@
 "use client";
 
-// i18n keys consumed by this component (assumed present at welcome.<key>):
-//   stratigraphyWordsSuffix   "w"
-//   firstRunTag               "Welcome to doxmind."
-//   firstRunHeading           "A quiet place to write, on your disk."
-//   firstRunNewTitle          title for the untitled-buffer action
-//   firstRunNewBody           body for the untitled-buffer action
-//   firstRunOpenFolderTitle   title for the workspace-folder action
-//   firstRunOpenFolderBody    body for the workspace-folder action
-//   firstRunLocalNote         quiet filesystem promise under the actions
-//   recentTag                 "Welcome back."
-//   recentHeading             heading for the recent-project state
-//   recentBody                short body for the recent-project state
-//   recentSectionTitle        "Recent"
-//   recentStatus              "Last opened"
-//   quickActions              "Quick actions"
-//   actionNew                 "New"
-//   actionOpenFolder          "Open Folder"
-
-import { useId, useMemo, useRef, useState, type ComponentType } from "react";
-import { useTranslations } from "next-intl";
-import { ArrowRight, ArrowUpRight, FilePlus2, FileText, FolderOpen } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { formatRelativeTime, type WelcomeVariantProps } from "@/components/welcome/types";
+import { useId, useMemo, useRef, useState } from "react";
+import { useFormatter, useLocale, useNow, useTranslations } from "next-intl";
+import { ArrowRight, ArrowUpRight, FilePlus, FileText, FolderOpen } from "@/components/icons";
+import { Logo } from "@/components/ui/logo";
+import styles from "./launch.module.css";
+import type { WelcomeVariantProps } from "@/components/welcome/types";
 
 const LAYER_LIMIT = 6;
 
@@ -31,8 +14,8 @@ interface RecentEntry {
   title: string;
   subtitle: string;
   preview: string;
-  words: number;
-  when: string;
+  opened?: number;
+  words?: number;
   isDocument: boolean;
   onActivate: () => void;
   resume?: { path: string; line: number; onActivate: () => void };
@@ -58,206 +41,171 @@ export function compactPath(rawPath: string): string {
   return hasRoot ? `/${compact}` : compact;
 }
 
-interface FirstRunAction {
-  title: string;
-  body: string;
-  icon: ComponentType<{ className?: string }>;
-  onClick: () => void;
-}
+type Actions = Pick<WelcomeVariantProps, "onCreateNew" | "onOpenFolder">;
 
-interface FirstRunStateProps {
-  tag: string;
-  heading: string;
-  note: string;
-  actions: FirstRunAction[];
-}
+function FirstRunState({ onCreateNew, onOpenFolder }: Actions) {
+  const t = useTranslations("welcome");
+  const actions = [
+    {
+      title: t("firstRunNewTitle"),
+      body: t("firstRunNewBody"),
+      icon: FilePlus,
+      onClick: onCreateNew,
+    },
+    {
+      title: t("firstRunOpenFolderTitle"),
+      body: t("firstRunOpenFolderBody"),
+      icon: FolderOpen,
+      onClick: onOpenFolder,
+    },
+  ];
 
-interface RecentStateProps {
-  tag: string;
-  heading: string;
-  body: string;
-  sectionTitle: string;
-  recentStatus: string;
-  quickActionsTitle: string;
-  entries: RecentEntry[];
-  actionNew: string;
-  actionOpenFolder: string;
-  onCreateNew: () => void;
-  onOpenFolder: () => void;
-}
-
-// Brand-new-user state: a compact launch surface with only real actions.
-// No numbered onboarding: the first screen should behave like a workbench,
-// not a tutorial pretending every sentence is clickable.
-function FirstRunState({ tag, heading, note, actions }: FirstRunStateProps) {
   return (
-    <div className="flex flex-1 flex-col justify-center pb-12 pt-6">
-      <div className="text-[13px] text-muted-foreground">{tag}</div>
-      <h1 className="mt-2 text-[30px] font-semibold leading-[1.15] tracking-[-0.022em] text-foreground">
-        {heading}
-      </h1>
-
-      <div className="mt-12 grid gap-3 sm:grid-cols-2">
-        {actions.map((action) => {
-          const Icon = action.icon;
-          return (
-            <button
-              key={action.title}
-              type="button"
-              onClick={action.onClick}
-              aria-label={action.title}
-              className={cn(
-                "group flex min-h-[126px] flex-col justify-between rounded-lg border border-border bg-background/40 p-4 text-left",
-                "transition-colors duration-150 hover:border-foreground/25 hover:bg-muted/35",
-                "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              )}
-            >
-              <Icon className="h-5 w-5 text-muted-foreground transition-colors group-hover:text-foreground" />
-              <span>
-                <span className="block text-[16px] font-semibold tracking-[-0.012em] text-foreground">
-                  {action.title}
-                </span>
-                <span className="mt-1.5 block text-[13.5px] leading-snug text-muted-foreground">
-                  {action.body}
-                </span>
+    <>
+      <Logo animated={false} />
+      <span className="sr-only">{t("firstRunTag")}</span>
+      <h1 className={styles.heading}>{t("firstRunHeading")}</h1>
+      <div className="mt-9 divide-y divide-border border-y border-border">
+        {actions.map(({ title, body, icon: Icon, onClick }) => (
+          <div key={title} className="py-1.5">
+            <button type="button" onClick={onClick} aria-label={title} className={styles.item}>
+              <Icon className="mr-1 h-5 w-5 shrink-0" aria-hidden />
+              <span className="flex-1">
+                <span className="block text-lg font-semibold">{title}</span>
+                <span className="mt-1 block leading-relaxed text-muted-foreground">{body}</span>
               </span>
+              <ArrowRight className={styles.arrow + " h-4 w-4 shrink-0"} aria-hidden />
             </button>
-          );
-        })}
+          </div>
+        ))}
       </div>
-
-      <p className="mt-5 max-w-[34rem] border-t border-border pt-4 text-[13.5px] leading-relaxed text-muted-foreground">
-        {note}
-      </p>
-    </div>
+      <p className="mt-6 leading-relaxed text-muted-foreground">{t("firstRunLocalNote")}</p>
+    </>
   );
 }
 
-function RecentState({
-  tag,
-  heading,
-  body,
-  sectionTitle,
-  recentStatus,
-  quickActionsTitle,
-  entries,
-  actionNew,
-  actionOpenFolder,
-  onCreateNew,
-  onOpenFolder,
-}: RecentStateProps) {
+function RecentState({ entries, onCreateNew, onOpenFolder }: Actions & { entries: RecentEntry[] }) {
   const t = useTranslations("welcome");
+  const format = useFormatter();
+  const now = useNow();
   const listId = useId();
+  const canResume = entries.some((entry) => entry.resume);
   return (
-    <div className="flex flex-1 flex-col justify-center pb-12 pt-6">
-      <div className="text-[13px] text-muted-foreground">{tag}</div>
-      <h1 className="mt-2 text-[30px] font-semibold leading-[1.15] tracking-[-0.022em] text-foreground">
-        {heading}
-      </h1>
-      <p className="mt-3 max-w-[34rem] text-[14px] leading-relaxed text-muted-foreground">{body}</p>
+    <>
+      <div className="flex items-center gap-4">
+        <Logo size="sm" animated={false} />
+        <span className="border-l border-border pl-4 text-muted-foreground">{t("recentTag")}</span>
+      </div>
+      <h1 className={styles.heading}>{t("recentHeading")}</h1>
+      <p className="text-ui-md mt-2 leading-relaxed text-muted-foreground">{t("recentBody")}</p>
 
-      <div className="mt-9 grid gap-5 md:grid-cols-[minmax(0,1fr)_220px]">
-        <section className="min-w-0">
-          <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-[10.5px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
-              {sectionTitle}
-            </h2>
-            <span className="text-[11px] text-muted-foreground/70">{recentStatus}</span>
-          </div>
-
-          <ol className="m-0 list-none overflow-hidden rounded-lg border border-border bg-background/35 p-0">
-            {entries.map((entry, index) => {
-              const Icon = entry.isDocument ? FileText : FolderOpen;
-              return (
-                <li key={entry.key} className={index === 0 ? "" : "border-t border-border"}>
+      <section className="mt-9">
+        <div className={styles.pair + " mb-2 text-sm font-medium text-muted-foreground"}>
+          <h2>{t("recentSectionTitle")}</h2>
+          {canResume && (
+            <span aria-hidden className={styles.resumeHeading}>
+              {t("continueWriting")}
+            </span>
+          )}
+        </div>
+        <ol className="divide-y divide-border border-y border-border">
+          {entries.map((entry, index) => {
+            const Icon = entry.isDocument ? FileText : FolderOpen;
+            const { resume } = entry;
+            return (
+              <li key={entry.key} className="py-1">
+                <div className={resume ? styles.pair : undefined}>
                   <button
                     type="button"
                     id={listId + index}
                     onClick={entry.onActivate}
-                    title={entry.subtitle}
-                    className={cn(
-                      "group flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors duration-150 hover:bg-muted/35",
-                      "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                    )}
+                    title={entry.key}
+                    className={styles.item}
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted/45 text-muted-foreground transition-colors group-hover:text-foreground">
-                      <Icon className="h-4 w-4" />
-                    </span>
+                    <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-semibold tracking-[-0.012em] text-foreground">
-                        {entry.title}
-                      </span>
-                      <span className="mt-0.5 block truncate text-[12.5px] text-muted-foreground">
-                        {compactPath(entry.subtitle)}
+                      <bdi className="block truncate text-lg font-semibold">{entry.title}</bdi>
+                      <span
+                        className="mt-0.5 block truncate text-left text-muted-foreground"
+                        dir="rtl"
+                      >
+                        <bdi dir="ltr">{compactPath(entry.subtitle)}</bdi>
                       </span>
                     </span>
-                    <span className="shrink-0 text-[11px] text-muted-foreground/75">
-                      {entry.when}
-                    </span>
-                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70 opacity-0 transition-opacity group-hover:opacity-100" />
+                    {!!entry.words && (
+                      <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                        {format.number(entry.words)}
+                        {t("stratigraphyWordsSuffix")}
+                      </span>
+                    )}
+                    {entry.opened !== undefined && Number.isFinite(entry.opened) && (
+                      <span className="shrink-0 text-sm text-muted-foreground">
+                        <span className="sr-only">{t("lastOpened")} </span>
+                        {format.relativeTime(entry.opened, now)}
+                      </span>
+                    )}
+                    <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
                   </button>
-                  {entry.resume && (
+                  {resume && (
                     <button
                       type="button"
-                      onClick={entry.resume.onActivate}
+                      onClick={resume.onActivate}
+                      aria-label={[
+                        t("continueWriting"),
+                        resume.path,
+                        t("resumeLine", { line: resume.line }),
+                      ].join(" ")}
                       aria-describedby={listId + index}
-                      title={entry.resume.path}
-                      className="mb-1 flex w-full items-center gap-2 rounded-md py-2 pl-14 pr-3.5 text-left text-[12.5px] text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      title={resume.path}
+                      className={styles.item}
                     >
-                      <span className="shrink-0 font-medium text-foreground">
-                        {t("continueWriting")}
+                      <FileText className="h-[18px] w-[18px] shrink-0" aria-hidden />
+                      <span className="min-w-0 flex-1">
+                        <span className={styles.resumeLabel + " text-sm text-muted-foreground"}>
+                          {t("continueWriting")}
+                        </span>
+                        <span
+                          className="text-ui-md block truncate text-left font-semibold"
+                          dir="rtl"
+                        >
+                          <bdi dir="ltr">{resume.path}</bdi>
+                        </span>
+                        <span className="mt-0.5 block tabular-nums text-muted-foreground">
+                          {t("resumeLine", { line: resume.line })}
+                        </span>
                       </span>
-                      <bdi className="min-w-0 flex-1 truncate">{entry.resume.path}</bdi>
-                      <span className="shrink-0 tabular-nums">
-                        {t("resumeLine", { line: entry.resume.line })}
-                      </span>
-                      <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                      <ArrowRight className={styles.arrow + " h-4 w-4 shrink-0"} aria-hidden />
                     </button>
                   )}
-                  {index === 0 && entry.preview ? (
-                    <div className="border-t border-border/70 px-14 py-2 text-[13px] leading-relaxed text-muted-foreground">
-                      {entry.preview}
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-
-        <section>
-          <h2 className="mb-2 text-[10.5px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
-            {quickActionsTitle}
-          </h2>
-          <div className="grid gap-2">
-            <button
-              type="button"
-              onClick={onCreateNew}
-              className={cn(
-                "flex h-11 items-center gap-2 rounded-lg border border-border bg-background/35 px-3 text-left text-[13.5px] font-medium text-foreground",
-                "transition-colors hover:border-foreground/25 hover:bg-muted/35",
-                "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              )}
-            >
-              <FilePlus2 className="h-4 w-4 text-muted-foreground" />
-              {actionNew}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenFolder}
-              className={cn(
-                "flex h-11 items-center gap-2 rounded-lg border border-border bg-background/35 px-3 text-left text-[13.5px] font-medium text-foreground",
-                "transition-colors hover:border-foreground/25 hover:bg-muted/35",
-                "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              )}
-            >
-              <FolderOpen className="h-4 w-4 text-muted-foreground" />
-              {actionOpenFolder}
-            </button>
-          </div>
-        </section>
-      </div>
-    </div>
+                </div>
+                {index === 0 && entry.preview && entry.preview !== entry.subtitle && (
+                  <p className="break-words pb-3 pl-10 text-muted-foreground">{entry.preview}</p>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+      <section className="mt-7 flex flex-wrap gap-2">
+        <h2 className="sr-only">{t("quickActions")}</h2>
+        <button
+          type="button"
+          onClick={onCreateNew}
+          className={styles.action + " " + styles.primary}
+        >
+          <FilePlus className="h-4 w-4" aria-hidden />
+          {t("actionNew")}
+        </button>
+        <button
+          type="button"
+          onClick={onOpenFolder}
+          className={styles.action + " border border-border"}
+        >
+          <FolderOpen className="h-4 w-4" aria-hidden />
+          {t("actionOpenFolder")}
+        </button>
+      </section>
+    </>
   );
 }
 
@@ -272,6 +220,7 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
     onDropFiles,
   } = props;
   const t = useTranslations("welcome");
+  const locale = useLocale();
 
   // OS file/folder drag-and-drop. We only react to "Files" drags (not internal
   // element drags) and preventDefault so Electron doesn't navigate the window
@@ -322,10 +271,6 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
       title: workspace.name,
       subtitle: workspace.parent,
       preview: "",
-      words: 0,
-      // Folders have no timestamp; leave the trailing slot empty instead of
-      // repeating the parent path the subtitle already shows.
-      when: "",
       isDocument: false,
       onActivate: () => onOpenRecentWorkspace(workspace.path),
       resume: workspace.lastPage && {
@@ -338,8 +283,8 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
       title: file.name,
       subtitle: file.workspacePath,
       preview: file.preview,
+      opened: Date.parse(file.lastOpened),
       words: file.wordCount,
-      when: file.lastOpened ? formatRelativeTime(file.lastOpened) : file.documentType,
       isDocument: true,
       onActivate: () => onOpenRecentFile(file),
     }));
@@ -354,56 +299,31 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
 
   return (
     <div
-      className="relative flex flex-1 flex-col overflow-hidden bg-background pt-6 text-foreground"
+      lang={locale}
+      className="relative flex min-h-0 flex-1 flex-col"
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       {isDragging ? (
-        <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center rounded-2xl bg-background/70 ring-1 ring-inset ring-border backdrop-blur-sm">
-          <div className="flex items-center gap-2 rounded-full bg-muted/60 px-4 py-2 text-[13px] text-muted-foreground">
-            <FolderOpen className="h-4 w-4" />
-            {t("dropToOpen")}
-          </div>
+        <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center gap-3 rounded-lg border border-dashed border-foreground bg-background/95 text-lg font-medium text-foreground">
+          <FolderOpen className="h-5 w-5" aria-hidden />
+          {t("dropToOpen")}
         </div>
       ) : null}
-      <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-y-auto px-8">
-        {isFirstRun ? (
-          <FirstRunState
-            tag={t("firstRunTag")}
-            heading={t("firstRunHeading")}
-            note={t("firstRunLocalNote")}
-            actions={[
-              {
-                title: t("firstRunNewTitle"),
-                body: t("firstRunNewBody"),
-                icon: FilePlus2,
-                onClick: onCreateNew,
-              },
-              {
-                title: t("firstRunOpenFolderTitle"),
-                body: t("firstRunOpenFolderBody"),
-                icon: FolderOpen,
-                onClick: onOpenFolder,
-              },
-            ]}
-          />
-        ) : (
-          <RecentState
-            tag={t("recentTag")}
-            heading={t("recentHeading")}
-            body={t("recentBody")}
-            sectionTitle={t("recentSectionTitle")}
-            recentStatus={t("recentStatus")}
-            quickActionsTitle={t("quickActions")}
-            entries={recentEntries}
-            actionNew={t("actionNew")}
-            actionOpenFolder={t("actionOpenFolder")}
-            onCreateNew={onCreateNew}
-            onOpenFolder={onOpenFolder}
-          />
-        )}
+      <div className={styles.surface}>
+        <div className={styles.content}>
+          {isFirstRun ? (
+            <FirstRunState onCreateNew={onCreateNew} onOpenFolder={onOpenFolder} />
+          ) : (
+            <RecentState
+              entries={recentEntries}
+              onCreateNew={onCreateNew}
+              onOpenFolder={onOpenFolder}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

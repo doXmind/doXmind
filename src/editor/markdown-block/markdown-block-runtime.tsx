@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ClipboardCopy, Copy, Trash2 } from "lucide-react";
+import { ChevronDown, ClipboardCopy, Copy, Trash2 } from "@/components/icons";
 import {
   type CSSProperties,
   type ReactElement,
@@ -207,6 +207,7 @@ export function MarkdownBlockRuntime({
   const setTransientMarkdown = useFileStore((state) => state.setTransientMarkdown);
   const materializeTransient = useFileStore((state) => state.materializeTransient);
   const lineHeight = useLayoutStore((state) => state.lineHeight);
+  const locale = useLayoutStore((state) => state.locale);
   const autosaveEnabled = useLayoutStore((state) => state.autosaveEnabled);
   const isSearchBarOpen = useLayoutStore((state) => state.isSearchBarOpen);
   const isReplaceOpen = useLayoutStore((state) => state.isReplaceOpen);
@@ -3521,7 +3522,7 @@ export function MarkdownBlockRuntime({
         // needs separating from one.
         className="flex h-8 shrink-0 items-center justify-end px-4 text-xs text-muted-foreground"
       >
-        {wordCount} {wordCount === 1 ? "word" : "words"}
+        {wordCount} {locale === "zh" ? "字" : wordCount === 1 ? "word" : "words"}
       </div>
     </div>
   );

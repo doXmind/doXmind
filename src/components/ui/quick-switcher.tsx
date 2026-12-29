@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { FileText, FilePlus, Search } from "lucide-react";
+import { FilePlus, Search } from "@/components/icons";
+import { DocumentGlyph } from "@/components/icons/document-glyphs";
 import { useTranslations } from "next-intl";
 import { cn } from "@/lib/utils";
 import { captureKeyboardFocus } from "@/lib/keyboard-focus";
@@ -160,7 +161,7 @@ function QuickSwitcherContent() {
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh]" onClick={dismiss}>
-      <div className="absolute inset-0 bg-background/60 backdrop-blur-sm" aria-hidden="true" />
+      <div className="workspace-scrim absolute inset-0" aria-hidden="true" />
 
       <div
         role="dialog"
@@ -243,7 +244,7 @@ function QuickSwitcherContent() {
                     onClick={() => void openFile(file)}
                     onMouseMove={() => setSelectedId(file.id)}
                   >
-                    <FileText className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+                    <DocumentGlyph file={file} className="h-4 w-4 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate text-left">{file.name}</span>
                     {/* Only when the name alone is ambiguous — an always-on path turns the list
                         into a wall of directories. */}

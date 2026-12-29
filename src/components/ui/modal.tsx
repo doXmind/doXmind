@@ -2,8 +2,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import { X } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
 
@@ -102,47 +101,32 @@ export function Modal({
     };
   }, [open, onClose]);
 
-  if (typeof document === "undefined") return null;
+  if (!open || typeof document === "undefined") return null;
 
   return createPortal(
-    <AnimatePresence initial={animateOnMount}>
-      {open && (
-        <div
-          data-native-editor-overlay={editorOverlay}
-          className="fixed inset-0 z-50 flex items-center justify-center"
-        >
-          <motion.div
-            className="absolute inset-0 bg-background/80 backdrop-blur-sm"
-            onClick={onClose}
-            aria-hidden="true"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-          />
-          <motion.div
-            ref={modalRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={modalIdRef.current}
-            tabIndex={-1}
-            className={cn(
-              "relative z-50 w-full max-w-md rounded-lg border border-border bg-popover p-6 shadow-lg",
-              "focus:outline-none",
-              className
-            )}
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            transition={{ duration: 0.15 }}
-          >
-            <ModalTitleIdContext.Provider value={modalIdRef.current}>
-              {children}
-            </ModalTitleIdContext.Provider>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>,
+    <div
+      data-native-editor-overlay={editorOverlay}
+      className="fixed inset-0 z-50 flex items-center justify-center"
+    >
+      <div className="workspace-scrim absolute inset-0" onClick={onClose} aria-hidden="true" />
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={modalIdRef.current}
+        tabIndex={-1}
+        className={cn(
+          "relative z-50 w-full max-w-md rounded-[14px] bg-popover p-6 text-popover-foreground shadow-[shadow:var(--popover-shadow)]",
+          "focus:outline-none",
+          animateOnMount && "pointer-surface",
+          className
+        )}
+      >
+        <ModalTitleIdContext.Provider value={modalIdRef.current}>
+          {children}
+        </ModalTitleIdContext.Provider>
+      </div>
+    </div>,
     document.body
   );
 }

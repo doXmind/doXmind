@@ -564,20 +564,36 @@
   background-color: transparent;
 }
 
-/*
- * A native checkbox paints itself, so an inset overlay lands under its own control and shows
- * nothing. It gets the same tint as a halo instead — 4px around a 16px box is the 24px square the
- * gutter buttons are, so a to-do's hover target reads the same size as theirs.
- *
- * The halo has square corners because it has no choice: Blink resolves `border-radius` to 0 on any
- * `appearance: auto` form control, and it ignores an inline `9px` just as it ignores a stylesheet's,
- * so a shadow spread has nothing to round to. Rounding it would mean `appearance: none` and drawing
- * the box and its tick by hand, which is a bigger change than a hover state is worth; at a 10-per-
- * channel tint the corner is not what a reader sees.
- */
+/* Keep native semantics and a full hover halo. The screen tick uses the
+   current theme's ink. Printing and forced colours get a native control. */
 .markdown-page input[type="checkbox"] {
   --editor-state-fill: 0 0 0 4px var(--editor-state-tint);
-  accent-color: #2383e2;
+  accent-color: hsl(var(--primary));
+}
+
+@media screen and (forced-colors: none) {
+  .markdown-page input[type="checkbox"] {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    border: 1.5px solid hsl(var(--muted-foreground) / 0.75);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .markdown-page input[type="checkbox"]:checked {
+    background: hsl(var(--primary));
+    border-color: transparent;
+  }
+
+  .markdown-page input[type="checkbox"]:checked::before {
+    content: "";
+    width: 9px;
+    height: 5px;
+    border: solid hsl(var(--primary-foreground));
+    border-width: 0 0 1.8px 1.8px;
+    transform: translateY(-1px) rotate(-45deg);
+  }
 }
 
 /*

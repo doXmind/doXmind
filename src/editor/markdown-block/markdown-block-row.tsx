@@ -10,8 +10,8 @@ import {
   MessageSquareWarning,
   OctagonAlert,
   TriangleAlert,
-  type LucideIcon,
-} from "lucide-react";
+  type WorkspaceIcon,
+} from "@/components/icons";
 import { createPortal } from "react-dom";
 import {
   type ChangeEvent,
@@ -2515,7 +2515,7 @@ function autosizeTextarea(textarea: HTMLTextAreaElement): void {
  */
 const CALLOUT_STYLES: Record<
   string,
-  { icon: LucideIcon; label: string; container: string; accent: string }
+  { icon: WorkspaceIcon; label: string; container: string; accent: string }
 > = {
   note: {
     icon: Info,

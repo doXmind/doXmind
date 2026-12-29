@@ -1,6 +1,6 @@
 "use client";
 
-import { GripHorizontal, GripVertical } from "lucide-react";
+import { GripHorizontal, GripVertical } from "@/components/icons";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { projectMarkdownInline } from "@/editor/markdown-block/markdown-inline-projection";

@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Loader2, X } from "lucide-react";
+import { Check, Loader2, X } from "@/components/icons";
 import { useEffect } from "react";
 import { useNotificationStore, type ProgressTask } from "@/stores/notification-store";
 

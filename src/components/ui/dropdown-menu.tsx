@@ -1,5 +1,7 @@
 "use client";
 
+import { ChevronRight } from "@/components/icons";
+
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
@@ -46,7 +48,7 @@ export const MENU_PANEL_CLASS =
 // rows that carry two lines or a swatch (the workspace switcher's recents, the
 // settings theme picker) still grow instead of clipping.
 export const MENU_ROW_CLASS =
-  "relative flex min-h-7 w-full cursor-pointer select-none items-center rounded-md px-2 text-sm outline-none transition-colors duration-[20ms] ease-in";
+  "relative flex min-h-7 w-full cursor-pointer select-none items-center rounded-md px-2 text-sm outline-none transition-colors duration-[20ms] ease-out";
 export const MENU_ICON_CLASS = "h-4 w-4";
 
 interface DropdownMenuProps {
@@ -414,6 +416,9 @@ export function DropdownMenuContent({
     }
     top = Math.min(Math.max(top, margin), Math.max(margin, viewportH - contentH - margin));
 
+    const originX = align === "end" ? "right" : align === "start" ? "left" : "center";
+    contentRef.current.style.transformOrigin =
+      originX + (top < triggerRect.top ? " bottom" : " top");
     const currentTop =
       typeof pos.top === "number" ? pos.top : viewportH - (pos.bottom as number) - contentH;
     if (Math.abs(currentTop - top) < 0.5) return;
@@ -501,7 +506,7 @@ export function DropdownMenuContent({
       className={cn(
         "fixed z-50 min-w-[8rem] overflow-hidden",
         MENU_PANEL_CLASS,
-        "animate-in fade-in-0 zoom-in-95",
+        "pointer-surface",
         "max-h-[65vh] overflow-y-auto",
         className
       )}
@@ -848,15 +853,7 @@ export function DropdownMenuSubTrigger({
       onMouseLeave={handleMouseLeave}
     >
       {children}
-      <svg
-        className="ml-auto h-4 w-4"
-        fill="none"
-        stroke="currentColor"
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-      >
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-      </svg>
+      <ChevronRight className="ml-auto h-4 w-4" />
     </button>
   );
 }
@@ -1056,11 +1053,16 @@ export function DropdownMenuSubContent({
         className={cn(
           "fixed z-50 min-w-[8rem] overflow-hidden",
           MENU_PANEL_CLASS,
-          "animate-in fade-in-0 zoom-in-95",
+          "pointer-surface",
           "max-h-[65vh] overflow-y-auto",
           className
         )}
-        style={{ top: pos.top, left: pos.left, visibility: isPositionReady ? "visible" : "hidden" }}
+        style={{
+          top: pos.top,
+          left: pos.left,
+          transformOrigin: side === "left" ? "right top" : "left top",
+          visibility: isPositionReady ? "visible" : "hidden",
+        }}
       >
         {children}
       </div>

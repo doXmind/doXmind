@@ -53,21 +53,3 @@ export interface WelcomeVariantProps {
   // dropped file opens standalone. Desktop-shell only; a no-op in the browser.
   onDropFiles: (files: File[]) => void;
 }
-
-// Helper that variants may use for "12 min ago" / "yesterday" style stamps.
-export function formatRelativeTime(iso: string, now: Date = new Date()): string {
-  const then = new Date(iso);
-  const diffMs = now.getTime() - then.getTime();
-  if (!Number.isFinite(diffMs) || diffMs < 0) return "just now";
-  const min = Math.round(diffMs / 60_000);
-  if (min < 1) return "just now";
-  if (min < 60) return `${min} min ago`;
-  const hr = Math.round(min / 60);
-  if (hr < 24) return `${hr}h ago`;
-  const day = Math.round(hr / 24);
-  if (day === 1) return "yesterday";
-  if (day < 7) return `${day} days ago`;
-  const week = Math.round(day / 7);
-  if (week < 5) return `${week}w ago`;
-  return then.toLocaleDateString();
-}

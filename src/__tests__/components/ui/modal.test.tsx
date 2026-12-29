@@ -24,7 +24,8 @@ describe("Modal", () => {
       </Modal>
     );
     expect(screen.getByRole("button", { name: "Close dialog" })).toHaveFocus();
-    expect(screen.getByRole("dialog")).toHaveStyle({ opacity: "0", transform: "scale(0.95)" });
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(screen.getByRole("dialog")).toHaveClass("pointer-surface");
   });
 
   it("keeps Escape with the IME until the candidate is dismissed", () => {

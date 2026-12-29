@@ -28,7 +28,7 @@ export interface MarkdownSlashCommand {
    * Heading 1 and `/bl` finds "Bulleted list" ahead of the incidental "bl" in "Table".
    */
   initials: readonly string[];
-  /** Name of a `lucide-react` export rendered as the row glyph. */
+  /** Local glyph shared by the slash panel and the insert menu. */
   icon: string;
   /** Markdown prefix the user could type instead, shown right-aligned on the row. */
   shortcut?: string;

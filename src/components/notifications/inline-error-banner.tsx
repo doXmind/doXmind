@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertCircle, X } from "lucide-react";
+import { AlertCircle, X } from "@/components/icons";
 import { useEffect } from "react";
 import { useNotificationStore, type NotificationError } from "@/stores/notification-store";
 

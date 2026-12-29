@@ -109,6 +109,29 @@ function mockRead(path = "Doc.md", markdown = "Hello") {
 }
 
 describe("useFileStore disk workspace", () => {
+  it("limits shift selection to visible Markdown rows in display order", () => {
+    useFileStore.setState({
+      files: [
+        markdownFile("last", "Last.md"),
+        { ...markdownFile("pdf", "Notes.pdf"), documentType: "pdf" },
+        markdownFile("first", "First.md"),
+        folderItem("folder", "Notes", "Notes"),
+        markdownFileAt("open", "Open.md", "Notes/Open.md", "folder"),
+        markdownFile("below", "Below.md"),
+      ],
+    });
+    const rows = ["open", "first", "pdf", "last", "below"];
+    const { selectFileRange, clearSelection } = useFileStore.getState();
+    selectFileRange("last", "first", rows);
+    expect(useFileStore.getState().selectedFileIds).toEqual(new Set(["first", "last"]));
+    clearSelection();
+    selectFileRange("open", "last", rows);
+    expect(useFileStore.getState().selectedFileIds).toEqual(new Set(["open", "first", "last"]));
+    clearSelection();
+    selectFileRange("open", "last", rows.slice(1));
+    expect(useFileStore.getState().selectedFileIds.size).toBe(0);
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.stubGlobal("__DOXMIND_DESKTOP__", {

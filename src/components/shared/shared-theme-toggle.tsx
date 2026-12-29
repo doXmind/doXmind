@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Monitor, Palette } from "lucide-react";
+import { Check, Monitor, Palette } from "@/components/icons";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { useThemeManager } from "@/hooks/use-theme-manager";
 import { cn } from "@/lib/utils";

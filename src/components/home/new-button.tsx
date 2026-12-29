@@ -1,7 +1,7 @@
 "use client";
 
 import { memo } from "react";
-import { FolderPlus, LayoutTemplate, Plus } from "lucide-react";
+import { FolderPlus, LayoutTemplate, Plus } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -36,13 +36,14 @@ export const NewButton = memo(function NewButton({
         <Button
           variant="ghost"
           size="icon"
-          className="sidebar-action-button h-7 w-7 rounded-lg"
+          className="sidebar-action-button h-7 w-7 rounded-lg aria-expanded:bg-[var(--sidebar-hover)] aria-expanded:text-foreground"
+          title={t("newDocument")}
           aria-label={t("newDocument")}
         >
           <Plus className="h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
+      <DropdownMenuContent align="start" className="w-56">
         <DropdownMenuItem onClick={onCreateFile}>
           <MarkdownGlyph className="mr-2 h-4 w-4" />
           {t("newDocument")}

@@ -52,6 +52,20 @@ export function ShellCloseListener() {
 }
 
 export function Providers({ children }: { children: React.ReactNode }) {
+  // Only pointer-opened surfaces need a spatial cue. Never delay a keyboard handoff.
+  useEffect(() => {
+    const root = document.documentElement;
+    const pointer = () => root.setAttribute("data-pointer-ui", "");
+    const keyboard = () => root.removeAttribute("data-pointer-ui");
+    document.addEventListener("pointerdown", pointer, true);
+    document.addEventListener("keydown", keyboard, true);
+    return () => {
+      document.removeEventListener("pointerdown", pointer, true);
+      document.removeEventListener("keydown", keyboard, true);
+      keyboard();
+    };
+  }, []);
+
   return (
     <ThemeProvider
       attribute="class"

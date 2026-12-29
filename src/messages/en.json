@@ -33,6 +33,15 @@
     "clear": "Clear"
   },
   "commandPalette": {
+    "groups": {
+      "file": "Files",
+      "navigation": "Navigation",
+      "view": "View",
+      "action": "Actions"
+    },
+    "navigate": "to navigate",
+    "select": "to select",
+    "close": "Close",
     "title": "Command palette",
     "placeholder": "Type a command or search...",
     "searchLabel": "Search commands",

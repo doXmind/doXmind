@@ -1,14 +1,9 @@
 "use client";
 
-import { MoreHorizontal, Check, X, CheckSquare, Square, File } from "lucide-react";
-import {
-  CsvGlyph,
-  MarkdownGlyph,
-  PdfGlyph,
-  SpreadsheetGlyph,
-} from "@/components/icons/document-glyphs";
+import { MoreHorizontal, Check, X, CheckSquare, Square } from "@/components/icons";
+import { DocumentGlyph } from "@/components/icons/document-glyphs";
 import { useState, useRef, useEffect, useCallback } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { createPortal } from "react-dom";
 import { notify } from "@/lib/notifications";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -27,18 +22,13 @@ import { storeLogger } from "@/lib/logger";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
 import { FileActionsMenuItems, getMenuItemCount } from "@/components/sidebar/file-actions-menu";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
-import {
-  getDisplayName,
-  isExcelFile,
-  isMarkdownFile,
-  isPdfFile,
-  withOriginalExtension,
-} from "@/lib/document-types";
+import { getDisplayName, isMarkdownFile, withOriginalExtension } from "@/lib/document-types";
 import { openFileExternally, revealFileInFinder } from "@/lib/storage/reveal";
 import { exportMarkdownAsPdf } from "@/lib/markdown-pdf-export";
 import { copyPageMarkdownSource } from "@/lib/markdown-source-copy";
 import { getSidebarTreePaddingLeft } from "./tree-layout";
 import { usePageRelocationConfirmation } from "./use-page-relocation-confirmation";
+import styles from "./file-item.module.css";
 
 const log = storeLogger.child("FileItem");
 const getNameWithoutExtension = getDisplayName;
@@ -53,6 +43,7 @@ let lastClickedFileId: string | null = null;
 
 export function FileItem({ file, depth = 0 }: FileItemProps) {
   const t = useTranslations("sidebar");
+  const locale = useLocale();
   // Fine-grained selectors — each FileItem only re-renders when its relevant state changes
   const isActive = useFileStore((s) => s.currentFileId === file.id);
   const deleteFile = useFileStore((s) => s.deleteFile);
@@ -255,7 +246,13 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
       toggleFileSelection(file.id);
       lastClickedFileId = file.id;
     } else if (e?.shiftKey && lastClickedFileId && !isAsset) {
-      selectFileRange(lastClickedFileId, file.id);
+      const tree = e.currentTarget.closest("[data-sidebar-tree]");
+      if (!tree) return;
+      const ids = Array.from(
+        tree.querySelectorAll<HTMLElement>("[data-sidebar-page]"),
+        (row) => row.dataset.sidebarPage!
+      );
+      selectFileRange(lastClickedFileId, file.id, ids);
     } else {
       // Normal click: save a dirty Page before switching. The navigation
       // helper updates the store first, then the static-export-safe URL.
@@ -288,12 +285,6 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
       clearJustCreatedFileId();
     }
   }, [file.id, justCreatedFileId, file.name, clearJustCreatedFileId]);
-
-  // Drag handler for moving files to folders
-  const handleDragStart = (e: React.DragEvent) => {
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", file.id);
-  };
 
   const handleRename = async () => {
     if (renameSubmitted.current) return;
@@ -333,6 +324,7 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === "Enter") {
       handleRename();
     } else if (e.key === "Escape") {
@@ -480,21 +472,18 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
 
   return (
     <div
-      // Hit-test target for sidebar external DnD (#67) — the FolderTree's
-      // External drag-drop resolves a drop on a file row to that
-      // file's parent folder.
+      // FolderTree owns the drag session for both file and folder rows.
       data-drop-target-id={file.id}
       // An asset drag would reach moveAttachment, which rejects it by design.
       draggable={!isRenaming && !isSelectionMode && !isAsset}
-      onDragStart={handleDragStart}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
       onMouseEnter={handleMouseEnterPrefetch}
       onMouseLeave={cancelHoverPrefetch}
       className={cn(
-        "group/file relative flex cursor-pointer items-center gap-2 overflow-hidden rounded-lg py-2.5 pr-3 transition-colors duration-150 ease-out md:h-7 md:py-1 md:pr-1.5",
-        "select-none active:scale-[0.98] md:active:scale-100", // Touch feedback on mobile, prevent text selection
+        "group/file relative flex min-h-8 cursor-pointer select-none items-center gap-2 overflow-hidden rounded-lg pr-2.5 transition-colors duration-100",
+        styles.row,
         isSelected
           ? "bg-primary/10 dark:bg-primary/20"
           : isActive
@@ -502,7 +491,7 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
             : "text-[var(--sidebar-text)] hover:bg-[var(--sidebar-hover)]"
       )}
       style={{
-        paddingLeft: getSidebarTreePaddingLeft(depth),
+        paddingLeft: "min(" + getSidebarTreePaddingLeft(depth) + "px, 40%)",
         // The active row is #ffffff on the sidebar's #f6f6f7 glass — 1.08:1,
         // i.e. invisible on its own. The lift the design already authored
         // (--sidebar-active-border / --sidebar-active-shadow, both themed) was
@@ -538,17 +527,10 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
           row, so wrapping this one centred it 1px right and pushed the label
           2px right of every folder label at the same depth. One glyph, one left
           edge per depth. */}
-      {isAsset ? (
-        <File className="h-[18px] w-[18px] shrink-0 text-[var(--sidebar-icon)]" />
-      ) : isPdfFile(file) ? (
-        <PdfGlyph className="h-[18px] w-[18px] shrink-0" />
-      ) : isExcelFile(file) ? (
-        <SpreadsheetGlyph className="h-[18px] w-[18px] shrink-0" />
-      ) : /\.csv$/i.test(file.name) ? (
-        <CsvGlyph className="h-[18px] w-[18px] shrink-0" />
-      ) : (
-        <MarkdownGlyph className="h-[18px] w-[18px] shrink-0 text-[var(--sidebar-icon)]" />
-      )}
+      <DocumentGlyph
+        file={file}
+        className={cn("h-[18px] w-[18px] shrink-0", !isActive && "text-[var(--sidebar-icon)]")}
+      />
 
       <div className="min-w-0 flex-1">
         {isRenaming ? (
@@ -589,9 +571,16 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
           // row re-measured the text (scrollWidth 294 -> 299 here), so a name
           // that just fit re-truncated the moment you selected it. Notion tints
           // the active row; it does not re-weight it.
-          <p className="text-ui-base min-w-0 truncate font-medium leading-5">
+          <button
+            type="button"
+            data-sidebar-entry
+            data-sidebar-page={file.id}
+            aria-current={isActive ? "page" : undefined}
+            title={file.storageHandle?.relPath ?? file.name}
+            className="text-ui-base block h-8 w-full min-w-0 truncate text-left font-medium leading-5 focus-visible:outline-none"
+          >
             {getNameWithoutExtension(file.name)}
-          </p>
+          </button>
         )}
       </div>
 
@@ -601,8 +590,14 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
           own truncated name. In flow the name truncates first and the overlap
           is zero for every label getRelativeTimeLabel can emit. */}
       {!isRenaming && (
-        <span aria-hidden className="text-ui-xs shrink-0 font-semibold text-[var(--sidebar-muted)]">
-          {getRelativeTimeLabel(file.updatedAt)}
+        <span
+          aria-hidden
+          className={cn(
+            styles.timestamp,
+            "text-ui-xs hidden shrink-0 tabular-nums text-[var(--sidebar-muted)] md:block"
+          )}
+        >
+          {getRelativeTimeLabel(file.updatedAt, locale, t)}
         </span>
       )}
 
@@ -677,7 +672,7 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
               left: contextMenu.x,
             }}
             className={cn(
-              "z-50 min-w-[180px] overflow-hidden animate-in fade-in-0 zoom-in-95",
+              "pointer-surface z-50 min-w-[180px] origin-top-left overflow-hidden",
               MENU_PANEL_CLASS
             )}
           >
@@ -717,7 +712,11 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
   );
 }
 
-function getRelativeTimeLabel(date: string) {
+function getRelativeTimeLabel(
+  date: string,
+  locale: string,
+  t: ReturnType<typeof useTranslations<"sidebar">>
+) {
   const now = new Date();
   const d = new Date(date);
   const diff = Math.max(0, now.getTime() - d.getTime());
@@ -725,13 +724,12 @@ function getRelativeTimeLabel(date: string) {
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
 
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  if (hours < 24) return `${hours}h`;
-  if (days < 7) return `${days}d`;
-  if (days < 30) return `${Math.floor(days / 7)}w`;
+  if (minutes < 1) return t("justNow");
+  if (minutes < 60) return t("minutesAgo", { n: minutes });
+  if (hours < 24) return t("hoursAgo", { n: hours });
+  if (days < 30) return t("daysAgo", { n: days });
 
-  return d.toLocaleDateString(undefined, {
+  return d.toLocaleDateString(locale, {
     month: "short",
     day: "numeric",
     year: d.getFullYear() !== now.getFullYear() ? "numeric" : undefined,

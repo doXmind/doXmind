@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { AlertTriangle, FileText } from "lucide-react";
+import { TriangleAlert, FileText } from "@/components/icons";
 import { Modal, ModalHeader, ModalFooter } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -77,7 +77,7 @@ export function ImportConflictModal({
     <Modal open={open} onClose={applying ? () => {} : onCancelAll} className="max-w-xl">
       <ModalHeader onClose={applying ? undefined : onCancelAll}>
         <span className="flex items-center gap-2">
-          <AlertTriangle className="h-5 w-5 text-amber-500" />
+          <TriangleAlert className="h-5 w-5 text-amber-500" />
           {t("importConflictTitle", { count: collisions.length })}
         </span>
       </ModalHeader>

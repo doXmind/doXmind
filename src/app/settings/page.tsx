@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Palette, Type, Info, FolderTree, Keyboard } from "lucide-react";
+import { Palette, Type, Info, FolderTree, Keyboard } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { SettingsNav, type SettingsNavItem } from "@/components/settings/settings-rail";
 import { AppearanceSection } from "@/components/settings/sections/appearance-section";

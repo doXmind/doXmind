@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronsDownUp, ChevronsUpDown, Search } from "lucide-react";
+import { ChevronsDownUp, ChevronsUpDown, Search } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -14,6 +14,7 @@ interface WorkspaceHeaderProps {
   onOpenTemplatePicker: () => void;
   onCollapseAll: () => void;
   onOpenSearch: () => void;
+  searching?: boolean;
   canCollapseAll?: boolean;
   /** Drives the label: the same control closes folders and opens them again. */
   foldersExpanded?: boolean;
@@ -31,6 +32,7 @@ export function WorkspaceHeader({
   onOpenTemplatePicker,
   onCollapseAll,
   onOpenSearch,
+  searching = false,
   canCollapseAll = true,
   foldersExpanded = false,
 }: WorkspaceHeaderProps) {
@@ -47,10 +49,10 @@ export function WorkspaceHeader({
   const titleAttr = isFileMode ? (openFilePath ?? undefined) : (rootPath ?? undefined);
 
   return (
-    <div className="group flex h-11 items-center justify-between gap-2 px-3">
+    <div className="flex h-11 shrink-0 items-center justify-between gap-1 px-2">
       <WorkspaceSwitcher label={label} titleAttr={titleAttr} />
       {!isFileMode && (
-        <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
+        <div className="flex shrink-0 items-center gap-0.5">
           <NewButton
             onCreateFile={onCreateFile}
             onCreateFolder={onCreateFolder}
@@ -61,8 +63,9 @@ export function WorkspaceHeader({
               variant="ghost"
               size="icon"
               onClick={onOpenSearch}
-              className="sidebar-action-button h-7 w-7 rounded-lg"
+              className="sidebar-action-button h-7 w-7 rounded-lg aria-pressed:bg-[var(--sidebar-active)] aria-pressed:text-foreground"
               aria-label={t("search")}
+              aria-pressed={searching}
             >
               <Search className="h-4 w-4" />
             </Button>

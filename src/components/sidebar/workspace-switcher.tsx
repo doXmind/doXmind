@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { ChevronDown, FolderOpen, Plus, X } from "lucide-react";
+import { ChevronDown, FolderOpen, Plus, X } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { notify } from "@/lib/notifications";
 import {
@@ -144,24 +144,24 @@ export function WorkspaceSwitcher({ label, titleAttr }: WorkspaceSwitcherProps) 
             type="button"
             title={titleAttr}
             className={cn(
-              "group/switcher -mx-1.5 flex min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 py-1 text-left",
-              "hover:bg-foreground/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              "group/switcher flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-left transition-colors",
+              "hover:bg-[var(--sidebar-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-expanded:bg-[var(--sidebar-hover)]"
             )}
             aria-label={t("switchWorkspace")}
           >
-            <span className="text-ui-base min-w-0 flex-1 truncate font-semibold leading-5 text-[var(--sidebar-title)]">
+            <span className="text-ui-md min-w-0 truncate font-semibold leading-5 text-[var(--sidebar-title)]">
               {label}
             </span>
             <ChevronDown
-              className="h-4 w-4 shrink-0 text-[var(--sidebar-title)] opacity-50 transition-opacity group-hover/switcher:opacity-100"
+              className="h-3.5 w-3.5 shrink-0 text-[var(--sidebar-icon)] group-hover/switcher:text-foreground"
               aria-hidden="true"
             />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-[16rem]">
+        <DropdownMenuContent align="start" className="w-[min(18rem,calc(100vw-1rem))]">
           {recentItems.length > 0 && (
             <>
-              <DropdownMenuLabel className="text-xs uppercase tracking-wide text-muted-foreground">
+              <DropdownMenuLabel className="text-ui-xs font-medium text-muted-foreground">
                 {t("recentWorkspaces")}
               </DropdownMenuLabel>
               {recentItems.map((entry) => (
@@ -169,10 +169,12 @@ export function WorkspaceSwitcher({ label, titleAttr }: WorkspaceSwitcherProps) 
                   key={`${entry.kind}:${entry.path}`}
                   onClick={(e) => void requestTarget(entry, e.metaKey || e.ctrlKey)}
                   title={`${entry.path}\n${t("openInNewWindowHint")}`}
-                  className="flex flex-col items-start gap-0 py-1.5"
+                  className="flex min-w-0 flex-col items-start gap-0.5 py-2 text-left"
                 >
-                  <span className="truncate text-sm">{entry.name}</span>
-                  <span className="truncate text-xs text-muted-foreground">{entry.parent}</span>
+                  <span className="text-ui-base w-full truncate font-medium">{entry.name}</span>
+                  <span className="text-ui-sm w-full truncate text-muted-foreground">
+                    {entry.parent}
+                  </span>
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator />

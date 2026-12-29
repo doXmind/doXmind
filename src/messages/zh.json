@@ -33,6 +33,15 @@
     "clear": "清除"
   },
   "commandPalette": {
+    "groups": {
+      "file": "文件",
+      "navigation": "导航",
+      "view": "视图",
+      "action": "操作"
+    },
+    "navigate": "移动",
+    "select": "选择",
+    "close": "关闭",
     "title": "命令面板",
     "placeholder": "输入命令或搜索…",
     "searchLabel": "搜索命令",

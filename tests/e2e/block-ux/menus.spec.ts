@@ -55,7 +55,7 @@ const TURN_TARGET = "Turn target alpha";
  * with the Markdown prefix `setKind` writes for each in `markdown-block-document.ts`.
  *
  * Duplicated rather than imported because the source of truth is a `.tsx` module that pulls in React
- * and `lucide-react`; the point of the duplication is that a prefix changing on one side without the
+ * and the icon components; the point of the duplication is that a prefix changing on one side without the
  * other is exactly the silent corruption these tests exist to catch.
  */
 const TURN_INTO_OPTIONS: readonly { label: string; prefix: string }[] = [

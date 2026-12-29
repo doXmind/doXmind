@@ -1,7 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { FileText, ClipboardList, BookOpen, PenLine, GraduationCap, Loader2 } from "lucide-react";
+import {
+  FileText,
+  ClipboardList,
+  BookOpen,
+  PenLine,
+  GraduationCap,
+  Loader2,
+} from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { Modal, ModalHeader } from "@/components/ui/modal";
 import { cn } from "@/lib/utils";

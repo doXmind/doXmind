@@ -77,6 +77,17 @@ describe("Quick switcher search", () => {
     expect(screen.getByLabelText("Find or create a Page…")).toHaveFocus();
   });
 
+  it("recognizes a CSV by its on-disk path when the label has no extension", () => {
+    useFileStore.setState({
+      files: [{ ...page("data", "Costs", "Costs.csv", ""), documentType: "excel" }] as never,
+    });
+    render(withIntl(<QuickSwitcher />));
+    expect(screen.getByRole("option", { name: /Costs/ }).querySelector("svg")).toHaveAttribute(
+      "data-glyph",
+      "CsvGlyph"
+    );
+  });
+
   it("narrows as the user types and disambiguates repeated names by folder", async () => {
     const user = userEvent.setup();
     render(withIntl(<QuickSwitcher />));

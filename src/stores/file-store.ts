@@ -234,7 +234,7 @@ interface FileState {
 
   // Multi-select
   toggleFileSelection: (fileId: string) => void;
-  selectFileRange: (fromId: string, toId: string) => void;
+  selectFileRange: (fromId: string, toId: string, visibleIds: readonly string[]) => void;
   clearSelection: () => void;
   selectAll: () => void;
   bulkMoveFiles: (
@@ -2171,19 +2171,21 @@ export const useFileStore = create<FileState>()(
           return { selectedFileIds: next };
         }),
 
-      selectFileRange: (fromId, toId) => {
-        const { files, currentFolderId } = get();
-        const visibleFiles = files.filter(
-          (f) => !f.isFolder && !f.isAsset && f.parentId === currentFolderId
+      selectFileRange: (fromId, toId, visibleIds) => {
+        const eligible = new Set(
+          get()
+            .files.filter((f) => !f.isFolder && !f.isAsset && isMarkdownFile(f))
+            .map((f) => f.id)
         );
-        const fromIndex = visibleFiles.findIndex((f) => f.id === fromId);
-        const toIndex = visibleFiles.findIndex((f) => f.id === toId);
+        const visible = visibleIds.filter((id) => eligible.has(id));
+        const fromIndex = visible.indexOf(fromId);
+        const toIndex = visible.indexOf(toId);
 
         if (fromIndex === -1 || toIndex === -1) return;
 
         const start = Math.min(fromIndex, toIndex);
         const end = Math.max(fromIndex, toIndex);
-        const rangeIds = visibleFiles.slice(start, end + 1).map((f) => f.id);
+        const rangeIds = visible.slice(start, end + 1);
 
         set((state) => {
           const next = new Set(state.selectedFileIds);

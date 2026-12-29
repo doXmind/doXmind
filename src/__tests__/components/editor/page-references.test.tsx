@@ -82,8 +82,11 @@ describe("saved Page references", () => {
       </NextIntlClientProvider>
     );
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveStyle({ opacity: "1", transform: "none" });
-    expect(dialog.previousElementSibling).toHaveStyle({ opacity: "1" });
+    // The dialog no longer needs an inline transform to cancel an opening animation.
+    for (const surface of [dialog, dialog.previousElementSibling]) {
+      expect(surface).toBeVisible();
+      expect(surface).not.toHaveClass("pointer-surface");
+    }
   });
 
   it("takes the very next character on mount and keeps it while scanning", async () => {

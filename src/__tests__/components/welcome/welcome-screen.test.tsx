@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "@/messages/en.json";
+import zh from "@/messages/zh.json";
 import { WelcomeScreen } from "@/components/welcome-screen";
 import { StratigraphyWelcome } from "@/components/welcome/stratigraphy";
 import { useFileStore } from "@/stores/file-store";
@@ -104,6 +105,7 @@ describe("StratigraphyWelcome", () => {
     expect(screen.getByText("Welcome back.")).toBeInTheDocument();
     expect(screen.getByText("Recent")).toBeInTheDocument();
     expect(screen.getByText("Quick actions")).toBeInTheDocument();
+    expect(screen.queryByText("Last opened")).toBeNull();
     expect(screen.queryByText("01")).not.toBeInTheDocument();
     // VSCode-style precedence: recent folders render first, then standalone
     // files — both are shown in the same Recent panel.
@@ -111,6 +113,7 @@ describe("StratigraphyWelcome", () => {
     const fileButton = screen.getByRole("button", { name: /Project\.md/i });
     expect(folderButton).toBeInTheDocument();
     expect(fileButton).toBeInTheDocument();
+    expect(fileButton).toHaveAttribute("title", "/tmp/work/Project.md");
     // The folder layer precedes the file layer in the DOM.
     expect(
       folderButton.compareDocumentPosition(fileButton) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -122,6 +125,40 @@ describe("StratigraphyWelcome", () => {
       expect.objectContaining({ absolutePath: "/tmp/work/Project.md" })
     );
     expect(onOpenRecentWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("localizes known file times and word counts in Chinese without repeating the directory", () => {
+    const now = new Date("2026-01-01T12:00:00Z");
+    render(
+      <NextIntlClientProvider locale="zh" messages={zh} timeZone="UTC" now={now}>
+        <StratigraphyWelcome
+          recentFiles={[
+            {
+              absolutePath: "/工作/计划.md",
+              workspacePath: "/工作",
+              name: "计划.md",
+              documentType: "markdown",
+              lastOpened: "2026-01-01T11:55:00Z",
+              editCount: 0,
+              wordCount: 318,
+              preview: "/工作",
+            },
+          ]}
+          recentWorkspaces={[]}
+          isDesktopShell
+          hasWorkspace={false}
+          onOpenFolder={vi.fn()}
+          onCreateNew={vi.fn()}
+          onStartWriting={vi.fn()}
+          onOpenRecentFile={vi.fn()}
+          onOpenRecentWorkspace={vi.fn()}
+          onDropFiles={vi.fn()}
+        />
+      </NextIntlClientProvider>
+    );
+    expect(screen.getByText("/工作")).toBeVisible();
+    expect(screen.getByRole("button", { name: /计划\.md/ })).toHaveTextContent(/5\s*分钟前/);
+    expect(screen.getByRole("button", { name: /计划\.md/ })).toHaveTextContent(/318\s*字/);
   });
 
   it("shows recent workspaces when there are no recent files", async () => {
@@ -146,6 +183,39 @@ describe("StratigraphyWelcome", () => {
     await user.click(screen.getByRole("button", { name: /notes/i }));
 
     expect(onOpenRecentWorkspace).toHaveBeenCalledWith("/tmp/notes");
+  });
+
+  it("distinguishes identical resume targets by their workspace when tabbing", async () => {
+    const user = userEvent.setup();
+    const onOpenRecentWorkspace = vi.fn();
+    renderWithIntl(
+      <StratigraphyWelcome
+        recentFiles={[]}
+        recentWorkspaces={["Research", "Archive"].map((parent) => ({
+          path: `/${parent}/Study`,
+          name: "Study",
+          parent: `/${parent}`,
+          lastPage: { path: "Drafts/Plan.md", line: 7 },
+        }))}
+        isDesktopShell
+        hasWorkspace={false}
+        onOpenFolder={vi.fn()}
+        onCreateNew={vi.fn()}
+        onStartWriting={vi.fn()}
+        onOpenRecentFile={vi.fn()}
+        onOpenRecentWorkspace={onOpenRecentWorkspace}
+        onDropFiles={vi.fn()}
+      />
+    );
+    const [first, second] = screen.getAllByRole("button", { name: /Continue writing.*Line 7/ });
+    expect(first).toHaveAccessibleDescription(/Study.*Research/);
+    expect(second).toHaveAccessibleDescription(/Study.*Archive/);
+    await user.tab();
+    expect(screen.getByTitle("/Research/Study")).toHaveFocus();
+    await user.tab();
+    expect(first).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onOpenRecentWorkspace).toHaveBeenCalledWith("/Research/Study", "Drafts/Plan.md");
   });
 
   it("enables New inside a mounted workspace", async () => {

@@ -1,5 +1,7 @@
 import { NextIntlClientProvider } from "next-intl";
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { WORKSPACE_COMMANDS } from "@/lib/commands";
 import { eventBus } from "@/lib/events";
 import { useEditorKeyboardShortcuts } from "@/hooks/use-editor-keyboard-shortcuts";
 import { useHotkeysStore } from "@/stores/hotkeys-store";
@@ -69,6 +71,25 @@ describe("Command palette focus", () => {
     });
   }
 
+  it("only lists openable files and uses the same symbols as their workspace actions", () => {
+    openPage();
+    const [file] = useFileStore.getState().files;
+    useFileStore.setState({
+      files: [
+        file,
+        { ...file, id: "folder", name: "Drafts", isFolder: true },
+        { ...file, id: "pdf", name: "Estimate", documentType: "pdf" },
+      ],
+    });
+    render(withIntl(<CommandPalette open onClose={vi.fn()} />));
+    expect(screen.queryByRole("option", { name: "Drafts" })).not.toBeInTheDocument();
+    const glyph = (name: RegExp) =>
+      screen.getByRole("option", { name }).querySelector("svg")?.dataset.glyph;
+    expect(glyph(/Daily Note/i)).toBe("CalendarDays");
+    expect(glyph(/View references/i)).toBe("Link2");
+    expect(glyph(/Estimate/)).toBe("PdfGlyph");
+  });
+
   it("restores the moving end of a backward rich text selection on dismissal", () => {
     const editor = document.createElement("div");
     editor.setAttribute("contenteditable", "true");
@@ -119,6 +140,68 @@ describe("Command palette focus", () => {
     } finally {
       off();
     }
+  });
+
+  it.each(["Close", "Daily Note"])(
+    "activates %s after Tab without creating a Page",
+    async (target) => {
+      openPage();
+      const user = userEvent.setup();
+      const close = vi.fn();
+      const create = vi
+        .spyOn(
+          WORKSPACE_COMMANDS.find((cmd) => cmd.id === "new-page")!,
+          "run"
+        )
+        .mockImplementation(() => {});
+      const daily = vi
+        .spyOn(
+          WORKSPACE_COMMANDS.find((cmd) => cmd.id === "daily-note")!,
+          "run"
+        )
+        .mockImplementation(() => {});
+      try {
+        render(withIntl(<CommandPalette open onClose={close} />));
+        const first = screen.getByRole("option", { name: /New Page/ });
+        expect(first).toHaveAttribute("aria-selected", "true");
+        await user.tab();
+        expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+        if (target === "Daily Note") {
+          await user.tab();
+          await user.tab();
+          const option = screen.getByRole("option", { name: /Daily Note/ });
+          expect(option).toHaveFocus();
+          expect(option).toHaveAttribute("aria-selected", "true");
+          // Moving the pointer must not redirect Enter away from the focused button.
+          fireEvent.mouseMove(first, { clientX: 5, clientY: 10 });
+        }
+        await user.keyboard("{Enter}");
+        expect(create).not.toHaveBeenCalled();
+        expect(daily).toHaveBeenCalledTimes(target === "Daily Note" ? 1 : 0);
+        expect(close).toHaveBeenCalledOnce();
+      } finally {
+        create.mockRestore();
+        daily.mockRestore();
+      }
+    }
+  );
+
+  it("keeps Escape available on a focused button and respects IME composition", async () => {
+    const close = vi.fn();
+    const user = userEvent.setup();
+    render(withIntl(<CommandPalette open onClose={close} />));
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("option", { name: /Daily Note/ })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await user.tab();
+    const button = screen.getByRole("button", { name: "Close" });
+    expect(button).toHaveFocus();
+    fireEvent.keyDown(button, { key: "Escape", isComposing: true });
+    expect(close).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it("honours IME, the current Page, modal focus and shortcut overrides", () => {

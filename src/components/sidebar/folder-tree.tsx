@@ -12,7 +12,7 @@ import {
 import { useTranslations } from "next-intl";
 import {
   Check,
-  FilePlus2,
+  FilePlus,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -20,7 +20,7 @@ import {
   RefreshCw,
   Trash2,
   X,
-} from "lucide-react";
+} from "@/components/icons";
 import { createPortal } from "react-dom";
 import { Input } from "@/components/ui/input";
 import { MENU_PANEL_CLASS, MENU_ROW_CLASS } from "@/components/ui/dropdown-menu";
@@ -48,6 +48,7 @@ import { getSidebarTreePaddingLeft } from "./tree-layout";
 import { usePageRelocationConfirmation } from "./use-page-relocation-confirmation";
 
 const log = storeLogger.child("FolderTree");
+const TREE_DRAG_TYPE = "application/x-doxmind-sidebar-entry";
 
 type FolderMenuItem = {
   id: "new-file" | "new-folder" | "refresh" | "rename" | "reveal" | "delete";
@@ -115,9 +116,8 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
   // subtree into the sidebar.
   const [expandedFolderIds, setExpandedFolderIds] = useState<Set<string>>(new Set());
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
-  // Tracks the in-flight folder drag source so dragover handlers can compute
-  // D1 verdicts before the drop event (where `getData` becomes readable).
-  const [draggingSourceId, setDraggingSourceId] = useState<string | null>(null);
+  // Only a row dragged from this tree may move a file in this workspace.
+  const dragSource = useRef<HTMLElement | null>(null);
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renamingFolderName, setRenamingFolderName] = useState("");
 
@@ -359,13 +359,13 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
   }, [conflictApplying]);
 
   // Drag & drop. Two distinct flows share the same drop targets:
-  //   1. Internal moves (text/plain payload = a file id from `FileItem`),
+  //   1. Internal moves from this tree,
   //      gated by D1 policy (cycle / would-be-self → not-allowed cursor;
   //      name-collision → toast on drop).
   //   2. External imports through HTML5 `DataTransfer.files` in Electron and
   //      browser development.
 
-  const handleDragOver = (e: React.DragEvent, folderId: string) => {
+  const handleDragOver = (e: React.DragEvent, folderId: string | null) => {
     e.preventDefault();
     e.stopPropagation();
     // External (OS) drag: `kind === "file"` on at least one item. Show the
@@ -377,12 +377,14 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
       setDragOverFolderId(folderId);
       return;
     }
-    // Internal folder drag: read the in-flight source from local state
-    // (set on folder dragstart). File drags don't populate this state, but
-    // they can never trigger cycle / would-be-self — only folder drags can.
-    if (draggingSourceId) {
+    const source = dragSource.current;
+    if (!source?.isConnected || !e.dataTransfer.types.includes(TREE_DRAG_TYPE)) {
+      e.dataTransfer.dropEffect = "none";
+      return;
+    }
+    if (folderId) {
       const decision = evaluateSidebarDrop({
-        sourceId: draggingSourceId,
+        sourceId: source.dataset.dropTargetId!,
         targetId: folderId,
         tree: dndTree,
       });
@@ -401,7 +403,7 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
     // expand callback finds the folder already open, but skipping the
     // schedule avoids a useless setState while the user drags inside an
     // already-expanded folder.
-    if (!expandedFolderIds.has(folderId)) {
+    if (folderId && !expandedFolderIds.has(folderId)) {
       scheduleHoverExpand(folderId);
     } else {
       cancelHoverExpandTimer();
@@ -436,11 +438,10 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
       return;
     }
 
-    // Internal drag: file or folder id in the text/plain payload. Run D1
-    // policy to filter cycles, self-drops, no-op same-parent moves, and
-    // folder name collisions before dispatching the move.
-    const draggedId = e.dataTransfer.getData("text/plain");
-    if (!draggedId) return;
+    const source = dragSource.current;
+    dragSource.current = null;
+    const draggedId = e.dataTransfer.getData(TREE_DRAG_TYPE);
+    if (!draggedId || !source?.isConnected || source.dataset.dropTargetId !== draggedId) return;
 
     const decision = evaluateSidebarDrop({
       sourceId: draggedId,
@@ -472,14 +473,20 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
     }
   };
 
-  const handleFolderDragStart = (e: React.DragEvent, folderId: string) => {
+  const handleDragStart = (e: React.DragEvent) => {
+    if (!(e.target instanceof Element)) return;
+    const row = e.target
+      .closest('[draggable="true"]')
+      ?.closest<HTMLElement>("[data-drop-target-id]");
+    if (!row?.dataset.dropTargetId) return;
     e.stopPropagation();
     e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", folderId);
-    setDraggingSourceId(folderId);
+    e.dataTransfer.setData(TREE_DRAG_TYPE, row.dataset.dropTargetId);
+    dragSource.current = row;
   };
   const handleDragEnd = () => {
-    setDraggingSourceId(null);
+    dragSource.current = null;
+    setDragOverFolderId(null);
     cancelHoverExpandTimer();
   };
 
@@ -581,7 +588,7 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
       {
         id: "new-file",
         label: t("newDocument"),
-        icon: <FilePlus2 className="mr-2 h-4 w-4" />,
+        icon: <FilePlus className="mr-2 h-4 w-4" />,
         onClick: () => onCreateFile(folder.id),
       },
       {
@@ -641,7 +648,7 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
       {
         id: "new-file",
         label: t("newDocument"),
-        icon: <FilePlus2 className="mr-2 h-4 w-4" />,
+        icon: <FilePlus className="mr-2 h-4 w-4" />,
         onClick: () => onCreateFile(null),
       },
       {
@@ -751,6 +758,7 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
     const isCollapsed = !expandedFolderIds.has(folder.id);
     const isActiveFolder = activeParentId === folder.id;
     const hasChildren = folderFiles.length > 0 || childFolders.length > 0;
+    const paddingLeft = "min(" + getSidebarTreePaddingLeft(depth) + "px, 40%)";
 
     return (
       <div key={folder.id} className="space-y-0.5">
@@ -760,24 +768,25 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
           onDragLeave={handleDragLeave}
           onDrop={(e) => handleDrop(e, folder.id)}
           className={cn(
-            "group/folder rounded-lg transition-colors duration-150 ease-out",
+            "group/folder rounded-lg transition-colors duration-100",
             dragOverFolderId === folder.id
               ? "bg-[var(--sidebar-active)] ring-1 ring-primary/40"
-              : isActiveFolder
-                ? "bg-[var(--sidebar-active)]"
+              : isActiveFolder && isCollapsed
+                ? "bg-[var(--sidebar-hover)]"
                 : "hover:bg-[var(--sidebar-hover)]"
           )}
         >
           {renamingFolderId === folder.id ? (
             <div
               className="flex w-full items-center gap-2 py-1.5 pr-2.5 text-sm"
-              style={{ paddingLeft: getSidebarTreePaddingLeft(depth) }}
+              style={{ paddingLeft }}
             >
               <Folder className="h-[18px] w-[18px] shrink-0 text-[var(--sidebar-icon)]" />
               <Input
                 value={renamingFolderName}
                 onChange={(e) => setRenamingFolderName(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                   if (e.key === "Enter") handleFolderRename();
                   if (e.key === "Escape") cancelFolderRename();
                   e.stopPropagation();
@@ -809,10 +818,12 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
               </button>
             </div>
           ) : (
-            <div
+            <button
+              type="button"
+              data-sidebar-entry
+              aria-expanded={!isCollapsed}
+              title={folder.storageHandle?.relPath ?? folder.name}
               draggable={renamingFolderId !== folder.id}
-              onDragStart={(e) => handleFolderDragStart(e, folder.id)}
-              onDragEnd={handleDragEnd}
               onClick={() => {
                 setExpandedFolderIds((prev) => {
                   const next = new Set(prev);
@@ -822,8 +833,8 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
                 });
               }}
               onContextMenu={(e) => handleFolderContextMenu(e, folder)}
-              className="flex h-7 w-full cursor-pointer select-none items-center gap-2 pr-1.5 text-sm"
-              style={{ paddingLeft: getSidebarTreePaddingLeft(depth) }}
+              className="flex h-8 w-full select-none items-center gap-2 rounded-lg pr-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              style={{ paddingLeft }}
             >
               {isCollapsed ? (
                 <Folder className="h-[18px] w-[18px] shrink-0 text-[var(--sidebar-icon)] transition-colors group-hover/folder:text-[var(--sidebar-text)]" />
@@ -833,11 +844,16 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
               <span className="text-ui-base min-w-0 flex-1 truncate font-semibold leading-5 text-[var(--sidebar-text)] transition-colors group-hover/folder:text-foreground">
                 {folder.name}
               </span>
-            </div>
+            </button>
           )}
         </div>
         {!isCollapsed && hasChildren && (
-          <div className="space-y-0.5">
+          <div
+            className="space-y-0.5"
+            onDragOver={(e) => handleDragOver(e, folder.id)}
+            onDragLeave={handleDragLeave}
+            onDrop={(e) => handleDrop(e, folder.id)}
+          >
             {childFolders.map((child) => renderFolder(child, depth + 1))}
             {folderFiles.map((file) => (
               <FileItem key={file.id} file={file} depth={depth + 1} />
@@ -859,16 +875,38 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
       // does nothing.
       className="flex min-h-full grow flex-col"
       onContextMenu={handleEmptyAreaContextMenu}
-      onDragOver={(e) => {
-        e.preventDefault();
-        const isExternal = Array.from(e.dataTransfer.items ?? []).some(
-          (item) => item.kind === "file"
-        );
-        e.dataTransfer.dropEffect = isExternal ? "copy" : "move";
-      }}
+      onDragStart={handleDragStart}
+      onDragEnd={handleDragEnd}
+      onDragOver={(e) => handleDragOver(e, null)}
       onDrop={(e) => handleDrop(e, null)}
     >
-      <div className="space-y-0.5">
+      <div
+        data-sidebar-tree
+        className="space-y-0.5"
+        onKeyDown={(event) => {
+          if (
+            !(
+              event.target instanceof HTMLButtonElement &&
+              event.target.hasAttribute("data-sidebar-entry")
+            ) ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey ||
+            !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) ||
+            document.querySelector('[role="menu"]')
+          )
+            return;
+          event.preventDefault();
+          const rows = Array.from(
+            event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-sidebar-entry]")
+          );
+          const index = rows.indexOf(event.target);
+          if (event.key === "Home") rows[0]?.focus();
+          else if (event.key === "End") rows.at(-1)?.focus();
+          else rows[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+        }}
+      >
         {folderRows}
         {rootFiles.map((file) => (
           <FileItem key={file.id} file={file} depth={0} />
@@ -876,43 +914,27 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
       </div>
 
       {files.length === 0 && (
-        <div className="px-1 pt-5">
-          <div className="px-2 font-mono text-[10.5px] uppercase tracking-[0.16em] text-muted-foreground/70">
+        <div className="space-y-0.5">
+          <p className="text-ui-sm px-2.5 pb-1 pt-2 font-medium text-muted-foreground">
             {t("emptyEyebrow")}
-          </div>
-
-          <ol className="m-0 mt-3 flex list-none flex-col p-0">
-            <li className="border-t border-border">
-              <button
-                type="button"
-                onClick={() => onCreateFile(null)}
-                className="group flex w-full items-baseline gap-3 px-2 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--sidebar-hover)] focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              >
-                <span className="w-5 shrink-0 font-mono text-[11px] tabular-nums tracking-[0.02em] text-muted-foreground transition-colors duration-150 group-hover:font-medium group-hover:text-foreground group-focus-visible:font-medium group-focus-visible:text-foreground">
-                  01
-                </span>
-                <span className="font-brand-sans min-w-0 flex-1 truncate text-[13px] tracking-[-0.012em] text-foreground/90 transition-colors duration-150 group-hover:text-foreground group-focus-visible:text-foreground">
-                  {t("newDocument")}
-                </span>
-              </button>
-            </li>
-            <li className="border-b border-t border-border">
-              <button
-                type="button"
-                onClick={() => onCreateFolder(null)}
-                className="group flex w-full items-baseline gap-3 px-2 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--sidebar-hover)] focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              >
-                <span className="w-5 shrink-0 font-mono text-[11px] tabular-nums tracking-[0.02em] text-muted-foreground transition-colors duration-150 group-hover:font-medium group-hover:text-foreground group-focus-visible:font-medium group-focus-visible:text-foreground">
-                  02
-                </span>
-                <span className="font-brand-sans min-w-0 flex-1 truncate text-[13px] tracking-[-0.012em] text-foreground/90 transition-colors duration-150 group-hover:text-foreground group-focus-visible:text-foreground">
-                  {t("newFolder")}
-                </span>
-              </button>
-            </li>
-          </ol>
-
-          <p className="font-brand-sans mt-3 px-2 text-[11px] leading-snug text-muted-foreground/45">
+          </p>
+          <button
+            type="button"
+            onClick={() => onCreateFile(null)}
+            className="text-ui-base flex h-8 w-full items-center gap-2 rounded-lg px-2.5 font-medium hover:bg-[var(--sidebar-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <FilePlus className="h-[18px] w-[18px] text-[var(--sidebar-icon)]" />
+            {t("newDocument")}
+          </button>
+          <button
+            type="button"
+            onClick={() => onCreateFolder(null)}
+            className="text-ui-base flex h-8 w-full items-center gap-2 rounded-lg px-2.5 font-medium hover:bg-[var(--sidebar-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <FolderPlus className="h-[18px] w-[18px] text-[var(--sidebar-icon)]" />
+            {t("newFolder")}
+          </button>
+          <p className="text-ui-sm px-2.5 pt-2 leading-relaxed text-muted-foreground">
             {t("emptyTailHint")}
           </p>
         </div>
@@ -934,7 +956,7 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
             // reference records ~150ms entry as the one animation a menu is allowed. A right-click
             // menu appearing with no transition at all reads as a different component.
             className={cn(
-              "fixed z-[9999] min-w-[200px] animate-in fade-in-0 zoom-in-95",
+              "pointer-surface fixed z-[9999] min-w-[200px] origin-top-left",
               MENU_PANEL_CLASS
             )}
             style={{ left: folderMenu.x, top: folderMenu.y }}
@@ -975,7 +997,7 @@ export const FolderTree = forwardRef<FolderTreeHandle, FolderTreeProps>(function
             ref={emptyMenuRef}
             role="menu"
             className={cn(
-              "fixed z-[9999] min-w-[180px] animate-in fade-in-0 zoom-in-95",
+              "pointer-surface fixed z-[9999] min-w-[180px] origin-top-left",
               MENU_PANEL_CLASS
             )}
             style={{ left: emptyMenu.x, top: emptyMenu.y }}

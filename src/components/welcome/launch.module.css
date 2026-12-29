@@ -1,0 +1,109 @@
+.surface {
+  container-type: inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  color: hsl(var(--foreground));
+  background: hsl(var(--background));
+}
+
+/* Auto margins center short lists without clipping the first rows of tall ones. */
+.content {
+  width: min(100%, 48rem);
+  margin: auto;
+  padding: clamp(36px, 7vh, 76px) clamp(20px, 6cqi, 48px) clamp(40px, 10vh, 108px);
+}
+
+.heading {
+  margin-top: 22px;
+  font-size: clamp(24px, 4.4cqi, 34px);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.23;
+  text-wrap: balance;
+}
+
+.heading:lang(zh) {
+  letter-spacing: -0.015em;
+}
+
+.item,
+.action {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 40px;
+  gap: 12px;
+  border-radius: 6px;
+  text-align: start;
+}
+
+.item {
+  width: 100%;
+  padding: 12px;
+}
+
+.action {
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 16px;
+  font-size: var(--ui-text-md);
+  font-weight: 500;
+}
+
+.surface button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.surface .primary {
+  background: hsl(var(--foreground));
+  color: hsl(var(--background));
+}
+
+.surface .primary:focus-visible {
+  outline-offset: -5px;
+}
+
+.surface button:hover,
+.surface button:focus-visible:not(.primary) {
+  background: hsl(var(--muted));
+}
+
+.surface .primary:hover {
+  background: hsl(var(--foreground) / 0.86);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .surface button:hover {
+    transition: background-color 110ms ease-out;
+  }
+
+  .item:hover .arrow {
+    transform: translateX(2px);
+    transition: transform 110ms ease-out;
+  }
+}
+
+/* The available editor pane can be much narrower than the window. */
+.resumeHeading {
+  display: none;
+}
+
+@container (min-width: 620px) {
+  .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 24px;
+  }
+
+  .resumeHeading {
+    display: block;
+  }
+
+  .resumeLabel {
+    display: none;
+  }
+}

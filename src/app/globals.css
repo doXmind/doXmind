@@ -61,18 +61,16 @@
     --border-subtle: 60 4% 94%;
     --input: 60 4% 91%;
     --ring: 45 8% 20%;
-    --sidebar: 240 6% 96%; /* #f5f5f6 — quiet Finder-like sidebar surface */
-    /* Light mode keeps only a little translucency. Lower alpha makes the
-       macOS vibrancy material read as a disabled gray panel. */
-    --sidebar-translucent-bg: rgba(245, 245, 246, 0.92);
-    --sidebar-text: #374151;
-    --sidebar-title: #4b5563;
-    --sidebar-muted: #9ca3af;
-    --sidebar-icon: #7e8590;
-    --sidebar-hover: #eceef1;
-    --sidebar-active: #ffffff;
-    --sidebar-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
-    --sidebar-active-border: rgba(15, 23, 42, 0.1);
+    --sidebar: 0 0% 97%;
+    --sidebar-translucent-bg: rgba(247, 247, 247, 0.95);
+    --sidebar-text: #3a3a3a;
+    --sidebar-title: #252525;
+    --sidebar-muted: #676767;
+    --sidebar-icon: #686868;
+    --sidebar-hover: rgb(0 0 0 / 4.5%);
+    --sidebar-active: #e8e8e8;
+    --sidebar-active-shadow: 0 0 0 transparent;
+    --sidebar-active-border: rgb(0 0 0 / 2%);
     --chrome-material-bg: rgba(250, 250, 251, 0.62);
     --chrome-border: rgba(26, 28, 31, 0.1);
     --content-surface-bg: hsl(var(--background));
@@ -211,21 +209,16 @@
     --border-subtle: 0 0% 14%;
     --input: 0 0% 18%;
     --ring: 0 0% 80%;
-    --sidebar: 0 0% 10%; /* same as --background for unified look */
-    /* Low-alpha by default — desktop-only build sits over NSVisualEffectView
-       Sidebar material on macOS, so the sidebar is meant to read as glass.
-       In a browser preview the same value yields a translucent
-       dark surface over the body color, which is acceptable (no vibrancy
-       expected in that mode anyway). */
-    --sidebar-translucent-bg: rgba(37, 37, 37, 0.2);
-    --sidebar-text: rgba(255, 255, 255, 0.82);
-    --sidebar-title: rgba(255, 255, 255, 0.72);
-    --sidebar-muted: rgba(255, 255, 255, 0.38);
-    --sidebar-icon: rgba(255, 255, 255, 0.48);
-    --sidebar-hover: rgba(255, 255, 255, 0.075);
-    --sidebar-active: rgba(255, 255, 255, 0.115);
-    --sidebar-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-    --sidebar-active-border: rgba(255, 255, 255, 0.055);
+    --sidebar: 0 0% 10%;
+    --sidebar-translucent-bg: rgba(25, 25, 25, 0.92);
+    --sidebar-text: #dedede;
+    --sidebar-title: #f2f2f2;
+    --sidebar-muted: #aaa;
+    --sidebar-icon: #b0b0b0;
+    --sidebar-hover: rgb(255 255 255 / 7%);
+    --sidebar-active: #363636;
+    --sidebar-active-shadow: 0 0 0 transparent;
+    --sidebar-active-border: rgb(255 255 255 / 3%);
     --chrome-material-bg: rgba(22, 22, 22, 0.55);
     --chrome-border: rgba(255, 255, 255, 0.075);
     --content-surface-bg: hsl(var(--background));
@@ -665,6 +658,46 @@ html.is-electron-macos .sidebar-glass {
     0 0 0 2px rgba(51, 156, 255, 0.34);
 }
 
+.workspace-scrim {
+  background: rgb(0 0 0 / 13%);
+}
+
+.dark .workspace-scrim {
+  background: rgb(0 0 0 / 38%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* A separate scale leaves a centred menu's translation intact. Starting
+     styles only run on entry, never on a change of input method. */
+  [data-pointer-ui] .pointer-surface {
+    transition:
+      opacity 100ms ease-out,
+      scale 135ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  @starting-style {
+    [data-pointer-ui] .pointer-surface {
+      opacity: 0;
+      scale: 0.98;
+    }
+  }
+
+  .workspace-button {
+    transition:
+      background-color 110ms ease,
+      color 110ms ease,
+      scale 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .workspace-button:active:not(:focus-visible) {
+    scale: 0.97;
+  }
+}
+
+.workspace-button:focus-visible {
+  transition: none;
+}
+
 /* Panel elevation — minimal Notion-style depth */
 .shadow-panel {
   box-shadow: 0 1px 2px rgba(55, 53, 47, 0.04);
@@ -678,7 +711,7 @@ html.is-electron-macos .sidebar-glass {
   @apply absolute -top-12 left-4 z-[100] px-4 py-2;
   @apply rounded-md bg-primary font-medium text-primary-foreground;
   @apply focus:top-4 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2;
-  @apply transition-all duration-200;
+  @apply transition-none;
 }
 
 /* Scrollbar */

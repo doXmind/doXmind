@@ -165,7 +165,47 @@ describe("UnifiedHeader Page safety", () => {
     fireEvent.dragOver(tabs[1], { dataTransfer });
     fireEvent.drop(tabs[1], { dataTransfer });
 
-    expect(values.get("text/plain")).toBe(page.id);
+    expect(values.has("text/plain")).toBe(false);
     expect(useFileStore.getState().openTabIds).toEqual(["page-2", page.id]);
+  });
+
+  it("moves tab focus before committing a switch and closes the focused control by keyboard", async () => {
+    const user = userEvent.setup();
+    useFileStore.setState({
+      files: [page, { ...page, id: "page-2", name: "Second.md" }],
+      openTabIds: [page.id, "page-2"],
+      loadedContentIds: new Set(),
+    });
+    useEditorStore.setState({ isDirty: false, isSaving: false });
+    renderHeader();
+    const [first, second] = screen.getAllByRole("tab");
+    first.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(second).toHaveFocus();
+    expect(first).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Home}");
+    expect(first).toHaveFocus();
+    await user.keyboard("{End}{Enter}");
+    expect(second).toHaveAttribute("aria-selected", "true");
+    await user.tab();
+    expect(screen.getAllByRole("button", { name: "Close" })[1]).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(useFileStore.getState().openTabIds).toEqual([page.id]);
+    expect(first).toHaveFocus();
+  });
+
+  it("keeps the tab menu inside the window and returns focus on Escape", async () => {
+    const user = userEvent.setup();
+    renderHeader();
+    const tab = screen.getByRole("tab");
+    tab.focus();
+    fireEvent.contextMenu(tab, { clientX: window.innerWidth - 3, clientY: 20 });
+    const menu = await screen.findByRole("menu", { name: "Tab actions" });
+    expect(parseFloat(menu.style.left) + 192).toBeLessThan(window.innerWidth);
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "Close" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(tab).toHaveFocus();
   });
 });

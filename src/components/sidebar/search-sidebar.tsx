@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Search, X } from "@/components/icons";
 import { useTranslations } from "next-intl";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { createStorageAdapter, searchMarkdown, type MarkdownSearchResults } from "@/lib/storage";
@@ -117,9 +117,9 @@ export function SearchSidebar() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-3 pb-2">
-        <div className="flex h-8 items-center gap-2 rounded-lg bg-[var(--sidebar-hover)] px-2">
-          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--sidebar-icon)]" />
+      <div className="px-2 pb-2 pt-1">
+        <div className="flex h-8 items-center gap-2 rounded-lg bg-background px-2 ring-1 ring-inset ring-border focus-within:ring-ring">
+          <Search className="h-4 w-4 shrink-0 text-[var(--sidebar-icon)]" />
           <input
             ref={inputRef}
             value={query}
@@ -141,9 +141,12 @@ export function SearchSidebar() {
           {query && (
             <button
               type="button"
-              onClick={() => setInput({ query: "", submitted: false })}
+              onClick={() => {
+                setInput({ query: "", submitted: false });
+                inputRef.current?.focus();
+              }}
               aria-label={tCommon("clear")}
-              className="shrink-0 text-[var(--sidebar-icon)] hover:text-[var(--sidebar-text)]"
+              className="-mr-1 grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--sidebar-icon)] hover:bg-[var(--sidebar-hover)] hover:text-[var(--sidebar-text)] focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -208,18 +211,20 @@ export function SearchSidebar() {
                   type="button"
                   onClick={() => toggleGroup(fileId)}
                   aria-expanded={!isCollapsed}
-                  className="text-ui-base flex h-7 w-full items-center gap-1 rounded-md px-1.5 text-left font-medium hover:bg-[var(--sidebar-hover)]"
+                  className="text-ui-base flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left font-medium hover:bg-[var(--sidebar-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   {isCollapsed ? (
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--sidebar-icon)]" />
+                    <ChevronRight className="h-[18px] w-[18px] shrink-0 text-[var(--sidebar-icon)]" />
                   ) : (
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--sidebar-icon)]" />
+                    <ChevronDown className="h-[18px] w-[18px] shrink-0 text-[var(--sidebar-icon)]" />
                   )}
                   <span className="min-w-0 flex-1 truncate">{result.metadata.name}</span>
-                  <span className="text-ui-xs shrink-0 text-[var(--sidebar-icon)]">{count}</span>
+                  <span className="text-ui-xs shrink-0 tabular-nums text-[var(--sidebar-muted)]">
+                    {count}
+                  </span>
                 </button>
                 {!isCollapsed && count > hits.length && (
-                  <p className="text-ui-xs pl-6 text-[var(--sidebar-icon)]">
+                  <p className="text-ui-xs pl-9 text-[var(--sidebar-muted)]">
                     {t("searchClipped", { shown: hits.length, count })}
                   </p>
                 )}
@@ -230,8 +235,8 @@ export function SearchSidebar() {
                       type="button"
                       onClick={() => openHit(result, hit.line)}
                       className={cn(
-                        "text-ui-xs flex w-full items-start gap-1.5 rounded-md py-1 pl-6 pr-1.5 text-left",
-                        "text-[var(--sidebar-icon)] hover:bg-[var(--sidebar-hover)]"
+                        "text-ui-sm flex min-h-7 w-full items-center rounded-lg py-1 pl-9 pr-2.5 text-left",
+                        "text-muted-foreground hover:bg-[var(--sidebar-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       )}
                     >
                       <span className="min-w-0 flex-1 truncate">

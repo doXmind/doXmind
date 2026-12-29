@@ -20,7 +20,12 @@ describe("NewButton", () => {
       </NextIntlClientProvider>
     );
 
-    await user.click(screen.getByLabelText("New page"));
+    // With the sidebar narrowed to 200px the first action sits only ~100px
+    // from the left edge. A 224px menu aligned on its right would clip.
+    const trigger = screen.getByLabelText("New page");
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(104, 52, 28, 28));
+    await user.click(trigger);
+    expect(screen.getByRole("menu")).toHaveStyle({ left: "104px" });
 
     const pageAction = screen.getByRole("menuitem", { name: "New page" });
     expect(screen.getByRole("menuitem", { name: "New folder" })).toBeInTheDocument();

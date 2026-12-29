@@ -11,7 +11,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useTranslations } from "next-intl";
-import { Check, Copy, Search, X } from "lucide-react";
+import { Check, Copy, Search, X } from "@/components/icons";
 import { Lexer } from "marked";
 import { Modal, ModalHeader } from "@/components/ui/modal";
 import { resolveWikiLinkTarget } from "@/editor/markdown-block/wiki-link";
@@ -229,15 +229,19 @@ export function PageReferences({
       onClose={dismiss}
       animateOnMount={false}
       editorOverlay
-      className="flex max-h-[90vh] max-w-xl flex-col overflow-auto"
+      className="flex max-h-[82vh] max-w-xl flex-col overflow-auto p-5"
     >
       <ModalHeader onClose={dismiss}>
-        <span className={selected ? "block pr-44" : undefined}>{t("referenceTitle")}</span>
+        <span
+          className={selected ? "block pr-44 text-base tracking-tight" : "text-base tracking-tight"}
+        >
+          {t("referenceTitle")}
+        </span>
       </ModalHeader>
       {selected && (
         <button
           type="button"
-          className="absolute right-16 top-6 flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute right-[60px] top-5 flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={t("referenceCopy")}
           aria-keyshortcuts="Meta+Enter Control+Enter"
           aria-disabled={checking}
@@ -281,7 +285,7 @@ export function PageReferences({
         </button>
       ) : (
         <>
-          <div className="mb-2 flex items-center gap-2 rounded-md border border-border px-3 focus-within:ring-2 focus-within:ring-ring">
+          <div className="mb-3 flex items-center gap-2 rounded-[9px] bg-muted/60 px-3 ring-1 ring-inset ring-foreground/10 focus-within:ring-foreground/45">
             <Search aria-hidden className="h-4 w-4 text-muted-foreground" />
             <input
               ref={focusFilter}
@@ -294,7 +298,7 @@ export function PageReferences({
               aria-autocomplete="list"
               aria-activedescendant={activeId}
               autoComplete="off"
-              className="h-9 min-w-0 flex-1 bg-transparent text-sm outline-none"
+              className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none"
               value={filter ?? ""}
               readOnly={checking}
               onCompositionStart={() => {

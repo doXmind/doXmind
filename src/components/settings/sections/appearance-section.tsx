@@ -2,7 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import { useLayoutStore } from "@/stores/layout-store";
-import { Check, ChevronDown, Monitor, Moon, Sun } from "lucide-react";
+import { Check, ChevronDown, Monitor, Moon, Sun } from "@/components/icons";
 import { useThemeManager } from "@/hooks/use-theme-manager";
 import { cn } from "@/lib/utils";
 import { DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, getTheme } from "@/lib/themes/registry";

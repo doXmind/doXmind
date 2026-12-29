@@ -1,0 +1,15 @@
+.row {
+  container-type: inline-size;
+}
+
+.row:has([data-sidebar-entry]:focus-visible) {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
+
+/* A nested file can run out of room even in a wide window. Keep the name readable. */
+@container (max-width: 216px) {
+  .row .timestamp {
+    display: none;
+  }
+}
