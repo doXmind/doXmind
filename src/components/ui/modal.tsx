@@ -15,6 +15,7 @@ interface ModalProps {
   children: React.ReactNode;
   className?: string;
   animateOnMount?: boolean;
+  editorOverlay?: boolean;
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -30,7 +31,14 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(focusableSelectors));
 }
 
-export function Modal({ open, onClose, children, className, animateOnMount = true }: ModalProps) {
+export function Modal({
+  open,
+  onClose,
+  children,
+  className,
+  animateOnMount = true,
+  editorOverlay,
+}: ModalProps) {
   const modalRef = React.useRef<HTMLDivElement>(null);
   const previousActiveElement = React.useRef<HTMLElement | null>(null);
   const modalIdRef = React.useRef(`modal-title-${Math.random().toString(36).slice(2, 8)}`);
@@ -99,7 +107,10 @@ export function Modal({ open, onClose, children, className, animateOnMount = tru
   return createPortal(
     <AnimatePresence initial={animateOnMount}>
       {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center">
+        <div
+          data-native-editor-overlay={editorOverlay}
+          className="fixed inset-0 z-50 flex items-center justify-center"
+        >
           <motion.div
             className="absolute inset-0 bg-background/80 backdrop-blur-sm"
             onClick={onClose}

@@ -18,19 +18,13 @@
 //   actionNew                 "New"
 //   actionOpenFolder          "Open Folder"
 
-import { useMemo, useRef, useState, type ComponentType } from "react";
+import { useId, useMemo, useRef, useState, type ComponentType } from "react";
 import { useTranslations } from "next-intl";
-import { motion } from "framer-motion";
-import { ArrowUpRight, FilePlus2, FileText, FolderOpen } from "lucide-react";
+import { ArrowRight, ArrowUpRight, FilePlus2, FileText, FolderOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatRelativeTime, type WelcomeVariantProps } from "@/components/welcome/types";
 
 const LAYER_LIMIT = 6;
-
-const containerVariants = {
-  hidden: { opacity: 0 },
-  visible: { opacity: 1, transition: { duration: 0.12 } },
-};
 
 interface RecentEntry {
   key: string;
@@ -41,6 +35,7 @@ interface RecentEntry {
   when: string;
   isDocument: boolean;
   onActivate: () => void;
+  resume?: { path: string; line: number; onActivate: () => void };
 }
 
 /**
@@ -151,6 +146,8 @@ function RecentState({
   onCreateNew,
   onOpenFolder,
 }: RecentStateProps) {
+  const t = useTranslations("welcome");
+  const listId = useId();
   return (
     <div className="flex flex-1 flex-col justify-center pb-12 pt-6">
       <div className="text-[13px] text-muted-foreground">{tag}</div>
@@ -168,18 +165,14 @@ function RecentState({
             <span className="text-[11px] text-muted-foreground/70">{recentStatus}</span>
           </div>
 
-          <motion.ol
-            className="m-0 list-none overflow-hidden rounded-lg border border-border bg-background/35 p-0"
-            variants={containerVariants}
-            initial="hidden"
-            animate="visible"
-          >
+          <ol className="m-0 list-none overflow-hidden rounded-lg border border-border bg-background/35 p-0">
             {entries.map((entry, index) => {
               const Icon = entry.isDocument ? FileText : FolderOpen;
               return (
                 <li key={entry.key} className={index === 0 ? "" : "border-t border-border"}>
                   <button
                     type="button"
+                    id={listId + index}
                     onClick={entry.onActivate}
                     title={entry.subtitle}
                     className={cn(
@@ -203,6 +196,24 @@ function RecentState({
                     </span>
                     <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70 opacity-0 transition-opacity group-hover:opacity-100" />
                   </button>
+                  {entry.resume && (
+                    <button
+                      type="button"
+                      onClick={entry.resume.onActivate}
+                      aria-describedby={listId + index}
+                      title={entry.resume.path}
+                      className="mb-1 flex w-full items-center gap-2 rounded-md py-2 pl-14 pr-3.5 text-left text-[12.5px] text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <span className="shrink-0 font-medium text-foreground">
+                        {t("continueWriting")}
+                      </span>
+                      <bdi className="min-w-0 flex-1 truncate">{entry.resume.path}</bdi>
+                      <span className="shrink-0 tabular-nums">
+                        {t("resumeLine", { line: entry.resume.line })}
+                      </span>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    </button>
+                  )}
                   {index === 0 && entry.preview ? (
                     <div className="border-t border-border/70 px-14 py-2 text-[13px] leading-relaxed text-muted-foreground">
                       {entry.preview}
@@ -211,7 +222,7 @@ function RecentState({
                 </li>
               );
             })}
-          </motion.ol>
+          </ol>
         </section>
 
         <section>
@@ -317,6 +328,10 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
       when: "",
       isDocument: false,
       onActivate: () => onOpenRecentWorkspace(workspace.path),
+      resume: workspace.lastPage && {
+        ...workspace.lastPage,
+        onActivate: () => onOpenRecentWorkspace(workspace.path, workspace.lastPage?.path),
+      },
     }));
     const fileEntries: RecentEntry[] = recentFiles.map((file) => ({
       key: file.absolutePath,
@@ -353,7 +368,7 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
           </div>
         </div>
       ) : null}
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-hidden px-8">
+      <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-y-auto px-8">
         {isFirstRun ? (
           <FirstRunState
             tag={t("firstRunTag")}

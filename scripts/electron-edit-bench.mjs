@@ -110,7 +110,15 @@ try {
   app = null;
   assert.equal(child.exitCode, 0);
   assert.deepEqual(errors, []);
-  assert.equal((await fs.readFile(target, "utf8")) === expected, true);
+  const saved = await fs.readFile(target, "utf8");
+  if (saved !== expected) {
+    let offset = 0;
+    while (saved[offset] === expected[offset]) offset++;
+    const excerpt = (text) => JSON.stringify(text.slice(Math.max(0, offset - 30), offset + 30));
+    assert.fail(
+      `Page changed after saving at offset ${offset}. Expected ${excerpt(expected)}, read ${excerpt(saved)} after exit`
+    );
+  }
   console.log(
     JSON.stringify({
       paragraphs: paragraphs.length,

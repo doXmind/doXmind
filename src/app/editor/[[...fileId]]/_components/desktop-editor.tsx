@@ -6,6 +6,7 @@ import { QuickSwitcher } from "@/components/ui/quick-switcher";
 import { KeyboardShortcutsModal } from "@/components/ui/keyboard-shortcuts-modal";
 import { PageReferences } from "@/components/editor/page-references";
 import { eventBus } from "@/lib/events";
+import { selectedPageText } from "@/lib/keyboard-focus";
 import { AppShell } from "@/components/layout/app-shell";
 import { FilesSidebar } from "@/components/sidebar/files-sidebar";
 import { DocumentWorkspace } from "@/components/workspace/document-workspace";
@@ -236,10 +237,16 @@ export function DesktopEditor() {
 function KeyboardOverlays() {
   const shortcuts = useLayoutStore((s) => s.isKeyboardShortcutsOpen);
   const palette = useLayoutStore((s) => s.isCommandPaletteOpen);
-  const [referencePage, setReferencePage] = useState<string | null>(null);
+  const [referencePage, setReferencePage] = useState<{ id: string; filter?: string } | null>(null);
   const currentFileId = useFileStore((s) => s.currentFileId);
   const rootPath = useFileStore((s) => s.rootPath);
-  useEffect(() => eventBus.on("page:references", setReferencePage), []);
+  useEffect(
+    () =>
+      eventBus.on("page:references", (id) => {
+        setReferencePage({ id, filter: selectedPageText(id) });
+      }),
+    []
+  );
   useEffect(() => setReferencePage(null), [currentFileId, rootPath]);
   return (
     <>
@@ -256,10 +263,11 @@ function KeyboardOverlays() {
           onClose={() => useLayoutStore.getState().setCommandPaletteOpen(false)}
         />
       )}
-      {referencePage && currentFileId === referencePage && rootPath && (
+      {referencePage && currentFileId === referencePage.id && rootPath && (
         <PageReferences
           root={rootPath}
-          pageId={referencePage}
+          pageId={referencePage.id}
+          initialFilter={referencePage.filter}
           onClose={() => setReferencePage(null)}
         />
       )}

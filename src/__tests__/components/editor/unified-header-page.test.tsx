@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UnifiedHeader } from "@/components/editor/unified-header";
+import { eventBus } from "@/lib/events";
 import en from "@/messages/en.json";
 import { useEditorRefStore } from "@/stores/editor-ref-store";
 import { useEditorStore } from "@/stores/editor-store";
@@ -61,6 +62,39 @@ describe("UnifiedHeader Page safety", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("opens references from the header without taking focus away from the writing selection", async () => {
+    const user = userEvent.setup();
+    const listener = vi.fn();
+    const off = eventBus.on("page:references", listener);
+    const writing = document.createElement("textarea");
+    document.body.append(writing);
+    try {
+      useFileStore.setState({
+        files: [
+          {
+            ...page,
+            storageHandle: { mode: "disk", id: page.id, kind: "document", relPath: "Page.md" },
+          },
+        ],
+      });
+      renderHeader();
+      const button = screen.getByRole("button", { name: "View references" });
+      expect(button).toHaveAttribute("aria-haspopup", "dialog");
+      writing.focus();
+      await user.click(button);
+      expect(writing).toHaveFocus();
+      expect(listener).toHaveBeenCalledExactlyOnceWith(page.id);
+    } finally {
+      off();
+      writing.remove();
+    }
+  });
+
+  it("omits the reference action when a Page has no workspace path", () => {
+    renderHeader();
+    expect(screen.queryByRole("button", { name: "View references" })).not.toBeInTheDocument();
   });
 
   it("routes the header Save action through the mounted editor", async () => {

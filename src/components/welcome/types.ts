@@ -24,6 +24,7 @@ export interface WelcomeRecentWorkspace {
   path: string;
   name: string;
   parent: string;
+  lastPage?: { path: string; line: number };
 }
 
 // Props every variant receives. Action handlers are wired by welcome-screen.tsx
@@ -47,7 +48,7 @@ export interface WelcomeVariantProps {
   // location on first persist.
   onStartWriting: () => void;
   onOpenRecentFile: (file: WelcomeRecentFile) => void;
-  onOpenRecentWorkspace: (path: string) => void;
+  onOpenRecentWorkspace: (path: string, resumePath?: string) => void;
   // Open OS-dropped items by path: a dropped folder mounts as a workspace, a
   // dropped file opens standalone. Desktop-shell only; a no-op in the browser.
   onDropFiles: (files: File[]) => void;

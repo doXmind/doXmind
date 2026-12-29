@@ -108,6 +108,7 @@ export function SemanticInlineEditor({
   const composingRef = useRef(false);
   const restoringSelectionRef = useRef(false);
   const pendingSelectionRef = useRef<SemanticInlineSelection | null>(null);
+  const insertionStart = useRef<SemanticInlineSelection | null>(null);
   const [restoreRevision, setRestoreRevision] = useState(0);
   const projection = useMemo(() => projectMarkdownInline(source), [source]);
   const sourceSelection = useMemo(() => {
@@ -203,10 +204,25 @@ export function SemanticInlineEditor({
     editor.replaceChildren(content);
   }, []);
 
+  // Chromium can insert into the preceding <strong> even when the caret was
+  // on the plain-text side. Capture the original side before the DOM changes.
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const beforeInput = (event: InputEvent) => {
+      if (!composingRef.current) {
+        insertionStart.current = event.inputType === "insertText" ? currentSourceSelection() : null;
+      }
+    };
+    editor.addEventListener("beforeinput", beforeInput);
+    return () => editor.removeEventListener("beforeinput", beforeInput);
+  }, [currentSourceSelection]);
+
   const commitCurrentDom = useCallback(() => {
     const editor = editorRef.current;
     if (!editor) return false;
-    const sourceSelectionHint = currentSourceSelection();
+    const sourceSelectionHint = insertionStart.current ?? currentSourceSelection();
+    insertionStart.current = null;
     const visibleText = readHostVisibleText(editor);
     const visibleSelection = readVisibleSelection(editor) ?? {
       anchor: visibleText.length,
@@ -354,6 +370,7 @@ export function SemanticInlineEditor({
       }}
       onPaste={handlePaste}
       onCompositionStart={(event) => {
+        insertionStart.current = currentSourceSelection();
         composingRef.current = true;
         onCompositionStart?.(event);
       }}
@@ -568,8 +585,24 @@ function restoreSourceSelection(
     sourceSelection.head,
     sourceSelection.head < sourceSelection.anchor ? "forward" : "backward"
   );
-  const anchorPoint = pointAtVisibleOffset(editor, anchor);
-  const headPoint = pointAtVisibleOffset(editor, head);
+  // The end of a bold run and the start of the following plain text look identical.
+  // Restore the source side as well, or the next character inherits the wrong mark.
+  const point = (visible: number, source: number) =>
+    pointAtVisibleOffset(
+      editor,
+      visible,
+      projection.segments.some(
+        (segment) =>
+          segment.kind === "text" &&
+          segment.visibleFrom === visible &&
+          segment.sourceFrom === source
+      )
+    );
+  const anchorPoint = point(anchor, sourceSelection.anchor);
+  const headPoint =
+    sourceSelection.head === sourceSelection.anchor
+      ? anchorPoint
+      : point(head, sourceSelection.head);
   const domSelection = editor.ownerDocument.defaultView?.getSelection();
   if (!anchorPoint || !headPoint || !domSelection) return;
 
@@ -663,7 +696,8 @@ function visibleOffsetForPoint(root: HTMLElement, target: Node, targetOffset: nu
 
 function pointAtVisibleOffset(
   root: HTMLElement,
-  requestedOffset: number
+  requestedOffset: number,
+  preferNext: boolean
 ): { node: Node; offset: number } | null {
   const targetOffset = Math.min(Math.max(requestedOffset, 0), visibleLength(root));
   let consumed = 0;
@@ -684,7 +718,7 @@ function pointAtVisibleOffset(
     }
     if (node.nodeType === Node.TEXT_NODE) {
       const length = node.nodeValue?.length ?? 0;
-      if (targetOffset <= consumed + length) {
+      if (targetOffset < consumed + length || (!preferNext && targetOffset === consumed + length)) {
         result = {
           node,
           offset: Math.min(Math.max(targetOffset - consumed, 0), length),

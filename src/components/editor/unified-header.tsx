@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ThemePickerPanel } from "@/components/shared/shared-theme-toggle";
 import { cn, formatShortcut, isMacPlatform } from "@/lib/utils";
-import { formatBinding, viewReferencesCommand } from "@/lib/commands";
+import { formatBinding, referencePageId, viewReferencesCommand } from "@/lib/commands";
 import { bindingFor, useHotkeysStore } from "@/stores/hotkeys-store";
 import { useTranslations } from "next-intl";
 import { notify } from "@/lib/notifications";
@@ -81,6 +81,7 @@ export function UnifiedHeader() {
   const closeAllTabs = useFileStore((s) => s.closeAllTabs);
   const openTarget = useFileStore((s) => s.openTarget);
   const referenceBinding = useHotkeysStore((s) => bindingFor(viewReferencesCommand, s.overrides));
+  const canViewReferences = useFileStore(referencePageId) !== null;
   const closeTab = useFileStore((s) => s.closeTab);
   // Hide the sidebar toggle on the welcome screen — there's nothing to show.
   const hasOpenTarget = openTarget !== "none";
@@ -330,7 +331,8 @@ export function UnifiedHeader() {
           {tabFiles.length > 0 && (
             <div
               className={cn(
-                "absolute right-14 top-0 flex h-full min-w-0 items-end md:right-16",
+                "absolute top-0 flex h-full min-w-0 items-end",
+                canViewReferences ? "right-20 md:right-40" : "right-14 md:right-16",
                 isMacElectron && !isFilesSidebarOpen ? "left-[148px]" : "left-2"
               )}
             >
@@ -488,6 +490,7 @@ export function UnifiedHeader() {
             <div
               className={cn(
                 "absolute top-0 flex h-full items-center",
+                canViewReferences ? "right-20 md:right-40" : "right-14 md:right-16",
                 isMacElectron && !isFilesSidebarOpen ? "left-[148px]" : "left-4"
               )}
             >
@@ -519,7 +522,32 @@ export function UnifiedHeader() {
 
           {/* Options menu — pinned to the header's far-right corner, on the
               one 16px chrome inset the outline rail and the word count use. */}
-          <div className="absolute right-4 top-0 flex h-full items-center">
+          <div className="absolute right-4 top-0 flex h-full items-center gap-1">
+            {canViewReferences && (
+              <Tooltip
+                content={[
+                  t("viewReferences"),
+                  referenceBinding && formatBinding(referenceBinding, isMacPlatform()),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                side="bottom"
+              >
+                <Button
+                  data-native-editor-overlay
+                  variant="ghost"
+                  size="sm"
+                  className="desktop-header-button h-7 w-7 gap-1.5 px-0 transition-colors duration-75 md:w-auto md:px-2"
+                  aria-label={t("viewReferences")}
+                  aria-haspopup="dialog"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => viewReferencesCommand.run()}
+                >
+                  <Link2 aria-hidden className="h-4 w-4" />
+                  <span className="hidden md:inline">{t("referencesLabel")}</span>
+                </Button>
+              </Tooltip>
+            )}
             {currentFileName && isCurrentPage && (
               <DropdownMenu>
                 <Tooltip content={t("moreTooltip")} side="bottom">
@@ -585,7 +613,7 @@ export function UnifiedHeader() {
                       {formatShortcut("Ctrl+F")}
                     </span>
                   </DropdownMenuItem>
-                  {openTarget === "folder" && currentFile?.storageHandle?.relPath && (
+                  {canViewReferences && (
                     <DropdownMenuItem onClick={() => viewReferencesCommand.run()}>
                       <Link2 className="mr-2 h-4 w-4" />
                       <span>{t("viewReferences")}</span>

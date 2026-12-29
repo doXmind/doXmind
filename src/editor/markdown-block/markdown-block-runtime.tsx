@@ -909,9 +909,13 @@ export function MarkdownBlockRuntime({
   );
 
   const apply = useCallback(
-    (command: MarkdownBlockCommand, applySelection = true) => {
+    (
+      command: MarkdownBlockCommand,
+      applySelection = true,
+      before?: MarkdownBlockApplyResult["selection"]
+    ) => {
       if (useFileStore.getState().isRelocating) return;
-      publish(documentRef.current.apply(command), applySelection);
+      publish(documentRef.current.apply(command, before), applySelection);
     },
     [publish]
   );
@@ -1053,45 +1057,39 @@ export function MarkdownBlockRuntime({
     return () => window.removeEventListener("keydown", handleEditIntent);
   }, [activeBlockId, apply, blockSelection, isSearchBarOpen, isActiveEditor]);
 
-  const undo = useCallback(() => {
-    if (useFileStore.getState().isRelocating) return;
-    const before = documentRef.current.getSnapshot().blocks;
-    const selection = documentRef.current.undoPasteSelection;
-    const next = documentRef.current.undo();
-    setSnapshot(next);
-    setBlockSelection(selection);
-    setBlockDropBeforeId(undefined);
-    setActiveBlockId((current) =>
-      selection ? null : activeBlockIdAfterHistory(current, before, next.blocks)
-    );
-    setPendingSelection(null);
-    setDirty(next.markdown !== lastSavedMarkdownRef.current);
-    scheduleAutosave(next.markdown);
-  }, [scheduleAutosave, setDirty]);
-
-  const redo = useCallback(() => {
-    if (useFileStore.getState().isRelocating) return;
-    const before = documentRef.current.getSnapshot().blocks;
-    const target = documentRef.current.redoPasteTarget;
-    const next = documentRef.current.redo();
-    setSnapshot(next);
-    setBlockSelection(null);
-    setBlockDropBeforeId(undefined);
-    setActiveBlockId(
-      (current) => target ?? activeBlockIdAfterHistory(current, before, next.blocks)
-    );
-    const pasted = target ? next.blocks.find((block) => block.id === target) : null;
-    if (pasted?.editable) {
-      const end = normalizeEditorLineEndings(
-        createBlockEditingProjection(pasted).editorText
-      ).length;
-      setPendingSelection({ blockId: pasted.id, anchor: end, head: end });
-    } else {
-      setPendingSelection(null);
-    }
-    setDirty(next.markdown !== lastSavedMarkdownRef.current);
-    scheduleAutosave(next.markdown);
-  }, [scheduleAutosave, setDirty]);
+  const stepHistory = useCallback(
+    (direction: "undo" | "redo") => {
+      if (useFileStore.getState().isRelocating) return;
+      const page = documentRef.current;
+      const before = page.getSnapshot();
+      const selection = direction === "undo" ? page.undoPasteSelection : null;
+      const target = direction === "redo" ? page.redoPasteTarget : undefined;
+      const caret = direction === "undo" ? page.undoCaret : page.redoCaret;
+      const next = page[direction]();
+      if (before.revision === next.revision) return;
+      setBlockDropBeforeId(undefined);
+      publish({ snapshot: next, selection: caret });
+      if (caret) return;
+      setBlockSelection(selection);
+      setActiveBlockId((current) =>
+        selection
+          ? null
+          : (target ?? activeBlockIdAfterHistory(current, before.blocks, next.blocks))
+      );
+      const pasted = target ? next.blocks.find((block) => block.id === target) : null;
+      if (pasted?.editable) {
+        const end = normalizeEditorLineEndings(
+          createBlockEditingProjection(pasted).editorText
+        ).length;
+        setPendingSelection({ blockId: pasted.id, anchor: end, head: end });
+      } else {
+        setPendingSelection(null);
+      }
+    },
+    [publish]
+  );
+  const undo = useCallback(() => stepHistory("undo"), [stepHistory]);
+  const redo = useCallback(() => stepHistory("redo"), [stepHistory]);
 
   const saveCurrentNow = useCallback(async () => {
     debouncedSave.cancel();
@@ -1209,6 +1207,8 @@ export function MarkdownBlockRuntime({
         return;
       }
 
+      // Undo can leave a save of the old baseline pending even though the Page is clean.
+      debouncedSave.cancel();
       conflictGenerationRef.current += 1;
       documentRef.current = MarkdownBlockDocument.fromMarkdown(markdown);
       const next = documentRef.current.getSnapshot();
@@ -1467,7 +1467,8 @@ export function MarkdownBlockRuntime({
       if (!next?.editable) return;
       // Forward Delete at the end of a Block is backward merge measured from the *next* Block, so
       // both directions share one command and one undo entry.
-      apply({ type: "mergeBackward", blockId: next.id });
+      const end = editableMarkdownBlockSource(blocks[index].raw).length;
+      apply({ type: "mergeBackward", blockId: next.id }, true, { blockId, anchor: end, head: end });
     },
     [apply]
   );
@@ -2464,20 +2465,29 @@ export function MarkdownBlockRuntime({
       const currentSource = editableMarkdownBlockSource(current.raw);
       const projection = createBlockEditingProjection(current);
       const nextSource = editableMarkdownBlockSource(projection.toSource(source));
+      const head = options?.caret ?? activeCaret.current?.();
       const patch = minimalEditorPatch(
         currentSource,
         nextSource,
-        preferredSourceLineEnding(current.raw, latest.markdown)
+        preferredSourceLineEnding(current.raw, latest.markdown),
+        head === undefined ||
+          current.kind === "blockquote" ||
+          isMarkdownSourceOnlyBlockKind(current.kind)
+          ? undefined
+          : projection.sourcePrefix.length + head
       );
       if (!patch) return;
       const composing = composingBlockIdRef.current === blockId;
-      const result = documentRef.current.apply({
-        type: "replaceText",
-        blockId,
-        range: { from: patch.from, to: patch.to },
-        text: patch.text,
-        recordHistory: !composing || !compositionHasHistoryRef.current,
-      });
+      const result = documentRef.current.apply(
+        {
+          type: "replaceText",
+          blockId,
+          range: { from: patch.from, to: patch.to },
+          text: patch.text,
+          recordHistory: !composing || !compositionHasHistoryRef.current,
+        },
+        { blockId, anchor: patch.to, head: patch.to }
+      );
       // A text edit leaves the caret to the surface that produced it — that is what makes ordinary
       // typing cost no selection round-trip at all.
       //
@@ -2615,23 +2625,25 @@ export function MarkdownBlockRuntime({
   );
 
   const handleSplit = useCallback(
-    (blockId: string, from: number, to: number) => {
+    (blockId: string, anchor: number, head: number) => {
       const current = documentRef.current
         .getSnapshot()
         .blocks.find((candidate) => candidate.id === blockId);
       if (!current) return;
-      apply({
-        type: "split",
+      const a = blockSourceOffsetForEditorOffset(current, anchor);
+      const b = blockSourceOffsetForEditorOffset(current, head);
+      apply({ type: "split", blockId, at: Math.min(a, b), to: Math.max(a, b) }, true, {
         blockId,
-        at: blockSourceOffsetForEditorOffset(current, from),
-        to: blockSourceOffsetForEditorOffset(current, to),
+        anchor: a,
+        head: b,
       });
     },
     [apply]
   );
 
   const handleMergeBackward = useCallback(
-    (blockId: string) => apply({ type: "mergeBackward", blockId }),
+    (blockId: string) =>
+      apply({ type: "mergeBackward", blockId }, true, { blockId, anchor: 0, head: 0 }),
     [apply]
   );
 
@@ -4073,7 +4085,8 @@ function visibleEditableBlock(
 function minimalEditorPatch(
   currentSource: string,
   nextEditorSource: string,
-  lineEnding: "\r\n" | "\n" | "\r"
+  lineEnding: "\r\n" | "\n" | "\r",
+  caretAfter?: number
 ): { from: number; to: number; text: string } | null {
   const currentEditorSource = normalizeEditorLineEndings(currentSource);
   const nextSource = normalizeEditorLineEndings(nextEditorSource);
@@ -4093,6 +4106,21 @@ function minimalEditorPatch(
       nextSource[nextSource.length - suffix - 1]
   ) {
     suffix += 1;
+  }
+
+  // For 天晴 → 天天晴 either 天 could be the insertion. Prefer the input surface's
+  // actual caret only when the same bytes on both sides still match exactly.
+  const added = nextSource.length - currentEditorSource.length;
+  if (
+    added > 0 &&
+    caretAfter !== undefined &&
+    caretAfter >= added &&
+    caretAfter - added < prefix &&
+    !nextSource.slice(caretAfter - added, caretAfter).includes("\n") &&
+    currentEditorSource.slice(caretAfter - added) === nextSource.slice(caretAfter)
+  ) {
+    prefix = caretAfter - added;
+    suffix = nextSource.length - caretAfter;
   }
 
   const from = sourceOffsetForEditorOffset(currentSource, prefix);

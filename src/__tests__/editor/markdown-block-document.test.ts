@@ -28,6 +28,20 @@ describe("MarkdownBlockDocument", () => {
     expect(page.getSnapshot()).toBe(redone);
   });
 
+  it("keeps a history entry's source offsets independent of callers and refused commands", () => {
+    const page = MarkdownBlockDocument.fromMarkdown("春风🌱正好");
+    const blockId = page.getSnapshot().blocks[0].id;
+    const before = { blockId, anchor: 4, head: 4 };
+    const result = page.apply({ type: "split", blockId, at: 4 }, before);
+    const after = { blockId: result.snapshot.blocks[1].id, anchor: 0, head: 0 };
+    before.head = 0;
+    result.selection!.head = 1;
+    page.apply({ type: "mergeBackward", blockId }, { blockId, anchor: 0, head: 0 });
+    expect(page.undoCaret).toEqual({ blockId, anchor: 4, head: 4 });
+    page.undo();
+    expect(page.redoCaret).toEqual(after);
+  });
+
   it("prevents callers from mutating the snapshot shared by the editor and save", () => {
     const page = MarkdownBlockDocument.fromMarkdown("正文\r\n");
     const snapshot = page.getSnapshot();

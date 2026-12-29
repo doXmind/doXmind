@@ -236,7 +236,7 @@ interface MarkdownBlockRowProps {
   onImportImages?: (blockId: string, from: number, to: number, files: readonly File[]) => void;
   onCompositionStart: (blockId: string) => void;
   onCompositionEnd: (blockId: string) => void;
-  onSplit: (blockId: string, from: number, to: number) => void;
+  onSplit: (blockId: string, anchor: number, head: number) => void;
   onMergeBackward: (blockId: string) => void;
   onMergeForward?: (blockId: string) => void;
   /**
@@ -895,7 +895,8 @@ function MarkdownBlockRowView({
     if (restoredSelection) {
       const anchor = Math.min(restoredSelection.anchor, textarea.value.length);
       const head = Math.min(restoredSelection.head, textarea.value.length);
-      textarea.setSelectionRange(anchor, head);
+      if (anchor > head) textarea.setSelectionRange(head, anchor, "backward");
+      else textarea.setSelectionRange(anchor, head);
     } else {
       textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     }
@@ -1349,6 +1350,24 @@ function MarkdownBlockRowView({
       // there would tear `**bold**` into `**` and `bold**`. Snap to the Block's source edges.
       if (atVisibleStart) onSplit(block.id, 0, 0);
       else if (atVisibleEnd) onSplit(block.id, source.length, source.length);
+      else if (useSemanticInlineEditor && visibleRange.from === visibleRange.to) {
+        // At a mark's edge the same visible caret can sit on either side of its
+        // delimiters. Split where both halves still render exactly the text shown.
+        const offset = visibleRange.from;
+        const left = inlineProjection.visibleOffsetToSource(offset, "backward");
+        const right = inlineProjection.visibleOffsetToSource(offset, "forward");
+        const at =
+          left === right
+            ? left
+            : ([left, right].find(
+                (edge) =>
+                  projectMarkdownInline(source.slice(0, edge)).visibleText ===
+                    inlineProjection.visibleText.slice(0, offset) &&
+                  projectMarkdownInline(source.slice(edge)).visibleText ===
+                    inlineProjection.visibleText.slice(offset)
+              ) ?? from);
+        onSplit(block.id, at, at);
+      } else if (backward) onSplit(block.id, to, from);
       else onSplit(block.id, from, to);
       return;
     }

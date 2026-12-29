@@ -68,6 +68,8 @@
     "keyboardShortcuts": "键盘快捷键"
   },
   "editor": {
+    "referencesLabel": "引用",
+    "clearReferenceFilter": "清除引用筛选",
     "viewReferences": "查看引用来源",
     "scanningReferences": "正在检查已保存页面中的链接…",
     "referencesFailed": "未能检查所有页面，请确认文件可读后重试。",
@@ -75,6 +77,8 @@
     "noReferences": "还没有其他已保存的页面链接到这里。",
     "referenceTitle": "来自已保存页面的引用",
     "referenceFilter": "按文件名或上下文筛选",
+    "referenceFilterHint": "按文件名、小节标题或上下文筛选",
+    "referenceCopyScope": "仅复制第 {line} 行",
     "referenceCount": "{count} 行",
     "referenceNoMatches": "没有符合条件的引用。",
     "referenceCopy": "复制并附来源",
@@ -370,6 +374,8 @@
     "recentWorkspaces": "最近的工作区",
     "noRecentWorkspaces": "暂无最近工作区",
     "continueWriting": "继续写作",
+    "resumeLine": "第 {line} 行",
+    "resumeUnavailable": "上次的页面已无法打开，请在工作区中选择其他页面。",
     "resume": "继续",
     "openFile": "打开文件",
     "openFolder": "打开文件夹",

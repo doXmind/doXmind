@@ -1521,6 +1521,22 @@ describe("MarkdownBlockRuntime", () => {
     expect(updateFile).not.toHaveBeenCalled();
   });
 
+  it("does not autosave reverted text over a newer disk version", async () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    fireEvent.click(screen.getByText("Hello"));
+    const textarea = screen.getByLabelText("Markdown block");
+    fireEvent.change(textarea, { target: { value: "HelloX" } });
+    fireEvent.change(textarea, { target: { value: "Hello" } });
+    expect(useEditorStore.getState().isDirty).toBe(false);
+
+    rerender(<MarkdownBlockRuntime file={{ ...file, content: "External\n" }} />);
+    expect(screen.getByText("External")).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(updateFile).not.toHaveBeenCalled();
+  });
+
   it("blocks autosave when an external edit arrives over local changes", async () => {
     const { rerender } = render(<MarkdownBlockRuntime file={file} />, {
       wrapper: ClientIntlProvider,
@@ -2938,6 +2954,141 @@ describe("MarkdownBlockRuntime", () => {
 
     act(() => useEditorRefStore.getState().requestRedo?.());
     expect(screen.getByLabelText("Markdown block")).toHaveValue("Edited");
+  });
+
+  describe("writing across history", () => {
+    const field = () => screen.getByLabelText<HTMLTextAreaElement>("Markdown block");
+    const undo = () => fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+    const redo = () =>
+      fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true, shiftKey: true });
+    const expectCaret = (before: string, after: string) => {
+      const editor = field();
+      expect(editor).toHaveFocus();
+      expect(editor).toHaveValue(before + after);
+      expect([editor.selectionStart, editor.selectionEnd]).toEqual([before.length, before.length]);
+    };
+
+    it("restores both sides of a split and the endpoints of the following typing run", async () => {
+      const content = "今日\r\n春风🌱正好\r\n \t\r\n尾声\r\n";
+      render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+      fireEvent.click(screen.getByText(/春风/));
+      const left = "今日\n春风🌱";
+      field().setSelectionRange(left.length, left.length);
+      fireEvent.keyDown(field(), { key: "Enter" });
+      expectCaret("", "正好");
+      for (const word of ["天", "天气"]) {
+        fireEvent.change(field(), {
+          target: { value: word + "正好", selectionStart: word.length, selectionEnd: word.length },
+        });
+      }
+      undo();
+      expectCaret("", "正好");
+      undo();
+      expectCaret(left, "正好");
+      redo();
+      expectCaret("", "正好");
+      redo();
+      expectCaret("天气", "正好");
+      await act(async () => {
+        await useEditorRefStore.getState().requestSave?.();
+      });
+      expect(updateFile).toHaveBeenLastCalledWith(file.id, {
+        content: "今日\r\n春风🌱\r\n\r\n天气正好\r\n \t\r\n尾声\r\n",
+      });
+    });
+
+    it("tracks the IME caret when the inserted character repeats the split paragraph's first character", () => {
+      render(<MarkdownBlockRuntime file={{ ...file, content: "春天晴" }} />);
+      fireEvent.click(screen.getByText("春天晴"));
+      field().setSelectionRange(1, 1);
+      fireEvent.keyDown(field(), { key: "Enter" });
+      fireEvent.compositionStart(field());
+      fireEvent.change(field(), { target: { value: "tian天晴" } });
+      fireEvent.change(field(), { target: { value: "天天晴" } });
+      field().setSelectionRange(1, 1);
+      fireEvent.compositionEnd(field(), { data: "天" });
+      expectCaret("天", "天晴");
+      undo();
+      expectCaret("", "天晴");
+      redo();
+      expectCaret("天", "天晴");
+    });
+
+    it("restores a backward selection replaced by Enter, even after an extra undo", () => {
+      render(<MarkdownBlockRuntime file={{ ...file, content: "## 春风🌱正好" }} />);
+      fireEvent.click(screen.getByText("春风🌱正好"));
+      field().setSelectionRange(2, 4, "backward");
+      fireEvent.keyDown(field(), { key: "Enter" });
+      expectCaret("", "正好");
+      undo();
+      undo();
+      const editor = field();
+      expect(editor).toHaveValue("春风🌱正好");
+      expect([editor.selectionStart, editor.selectionEnd, editor.selectionDirection]).toEqual([
+        2,
+        4,
+        "backward",
+      ]);
+      redo();
+      expectCaret("", "正好");
+    });
+
+    it.each(["Backspace", "Delete"])("restores the original side of a %s join", (key) => {
+      const content = "前文\n\n春风🌱\n\n正好\n\n后记";
+      render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+      const backward = key === "Backspace";
+      fireEvent.click(screen.getByText(backward ? "正好" : "春风🌱"));
+      const at = backward ? 0 : "春风🌱".length;
+      field().setSelectionRange(at, at);
+      fireEvent.keyDown(field(), { key });
+      expectCaret("春风🌱", "正好");
+      undo();
+      if (backward) expectCaret("", "正好");
+      else expectCaret("春风🌱", "");
+      redo();
+      expectCaret("春风🌱", "正好");
+    });
+
+    it.each([
+      ["**春风🌱**正好", "春风🌱", "春风🌱".length, "**春风🌱**\n\n正好"],
+      ["春风🌱**正好**", "正好", 0, "春风🌱\n\n**正好**"],
+    ] as const)(
+      "keeps both delimiters together when splitting %s",
+      async (content, bold, at, split) => {
+        render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+        fireEvent.click(screen.getByText(/春风/));
+        setCollapsedDomSelection(field().querySelector("strong")!.firstChild!, at);
+        fireEvent.keyDown(field(), { key: "Enter" });
+        await act(async () => {
+          await useEditorRefStore.getState().requestSave?.();
+        });
+        expect(updateFile).toHaveBeenLastCalledWith(file.id, { content: split });
+        undo();
+        expect(field().querySelector("strong")).toHaveTextContent(bold);
+        redo();
+        expect(document.activeElement).toBe(field());
+      }
+    );
+
+    it("continues a joined plain paragraph outside the preceding bold text after redo", async () => {
+      const content = "**春风🌱**\n\n正好";
+      render(<MarkdownBlockRuntime file={{ ...file, content }} />);
+      fireEvent.click(screen.getByText("正好"));
+      field().setSelectionRange(0, 0);
+      fireEvent.keyDown(field(), { key: "Backspace" });
+      undo();
+      redo();
+      const selection = window.getSelection()!;
+      const node = selection.focusNode as Text;
+      const at = selection.focusOffset;
+      node.insertData(at, "呀");
+      setCollapsedDomSelection(node, at + 1);
+      fireEvent.input(field());
+      await act(async () => {
+        await useEditorRefStore.getState().requestSave?.();
+      });
+      expect(updateFile).toHaveBeenLastCalledWith(file.id, { content: "**春风🌱**呀正好" });
+    });
   });
 
   it("keeps an editable active block when undo removes the selected block", () => {

@@ -172,6 +172,8 @@ export interface MarkdownBlockApplyResult {
   selection?: { blockId: string; anchor: number; head: number };
 }
 
+type SourceSelection = NonNullable<MarkdownBlockApplyResult["selection"]>;
+
 interface MarkdownBlockSpan {
   id: string;
   kind: MarkdownBlockKind;
@@ -193,6 +195,7 @@ interface MarkdownBlockState {
   markdown: string;
   blocks: MarkdownBlockSpan[];
   paste?: { anchorId: string; focusId: string; targetId: string };
+  caret?: { before: SourceSelection; after: SourceSelection };
 }
 
 type ListItemBlockKind = "bullet_list_item" | "ordered_list_item" | "task_list_item";
@@ -305,11 +308,21 @@ export class MarkdownBlockDocument {
     return this.redoStack.at(-1)?.paste?.targetId;
   }
 
+  get undoCaret() {
+    const selection = this.undoStack.at(-1)?.caret?.before;
+    return selection && { ...selection };
+  }
+
+  get redoCaret() {
+    const selection = this.redoStack.at(-1)?.caret?.after;
+    return selection && { ...selection };
+  }
+
   undo(): MarkdownBlockSnapshot {
     this.lastTypedEdit = null;
     const previous = this.undoStack.pop();
     if (!previous) return this.getSnapshot();
-    this.pushRedo(this.cloneState(previous.paste));
+    this.pushRedo(this.cloneState(previous.paste, previous.caret));
     this.restoreState(previous);
     this.revision += 1;
     return this.getSnapshot();
@@ -319,13 +332,30 @@ export class MarkdownBlockDocument {
     this.lastTypedEdit = null;
     const next = this.redoStack.pop();
     if (!next) return this.getSnapshot();
-    this.pushUndo(this.cloneState(next.paste));
+    this.pushUndo(this.cloneState(next.paste, next.caret));
     this.restoreState(next);
     this.revision += 1;
     return this.getSnapshot();
   }
 
-  apply(command: MarkdownBlockCommand): MarkdownBlockApplyResult {
+  apply(command: MarkdownBlockCommand, before?: SourceSelection): MarkdownBlockApplyResult {
+    const revision = this.revision;
+    const result = this.applyCommand(command);
+    if (before && result.selection && revision !== this.revision) {
+      const step = this.undoStack.at(-1);
+      if (step) {
+        // A typing run shares one checkpoint. Keep its first insertion point as each
+        // subsequent keystroke advances the end, both in the respective source offsets.
+        step.caret = {
+          before: step.caret?.before ?? { ...before },
+          after: { ...result.selection },
+        };
+      }
+    }
+    return result;
+  }
+
+  private applyCommand(command: MarkdownBlockCommand): MarkdownBlockApplyResult {
     // Only typing can extend a run. Every structural command is its own undo step, so a split, a
     // move or an indent can never be swallowed into the keystrokes around it.
     if (command.type !== "replaceText") this.lastTypedEdit = null;
@@ -1252,9 +1282,13 @@ export class MarkdownBlockDocument {
     this.blocks = spansFromSources(blocks);
   }
 
-  private cloneState(paste?: MarkdownBlockState["paste"]): MarkdownBlockState {
+  private cloneState(
+    paste?: MarkdownBlockState["paste"],
+    caret?: MarkdownBlockState["caret"]
+  ): MarkdownBlockState {
     return {
       paste,
+      caret,
       markdown: this.markdown,
       blocks: this.blocks.map((block) => ({ ...block })),
     };

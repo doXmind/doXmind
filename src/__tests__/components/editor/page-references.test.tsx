@@ -198,6 +198,41 @@ describe("saved Page references", () => {
     expect(scan).toHaveBeenCalledOnce();
   });
 
+  it("filters by section and nearby text, previewing only the active result without copying context", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    scan.mockResolvedValue([
+      { ...first, section: "立项", previousLine: "8 月 12 日" },
+      { ...several[1], section: "回访", nextLine: "理由是用户反馈" },
+    ]);
+    read.mockResolvedValue({
+      revision: "r1",
+      markdown: "## 立项\n8 月 12 日\n[[B]]\n## 回访\n方案 [[B]]\n理由是用户反馈",
+    });
+    await show();
+    const filter = screen.getByRole("combobox");
+    expect(screen.getByText("8 月 12 日")).toBeVisible();
+    expect(screen.queryByText("理由是用户反馈")).not.toBeInTheDocument();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.queryByText("8 月 12 日")).not.toBeInTheDocument();
+    expect(screen.getByText("理由是用户反馈")).toBeVisible();
+    fireEvent.change(filter, { target: { value: "回访" } });
+    expect(screen.getByRole("option")).toHaveTextContent("回访");
+    fireEvent.change(filter, { target: { value: "用户反馈" } });
+    expect(screen.getByRole("option")).toHaveTextContent("Copies line 5 only");
+    expect(read).not.toHaveBeenCalled();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(write).toHaveBeenCalledExactlyOnceWith("方案 [[B]]\n\n[[/A]]");
+    expect(filter).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(usePageSessionStore.getState().revealRequest).toMatchObject({
+      pageId: "a",
+      line: 5,
+      column: 3,
+    });
+    expect(scan).toHaveBeenCalledOnce();
+  });
+
   it.each(["{Enter}", "{Meta>}{Enter}{/Meta}"])(
     "rejects %s if a new sibling now shadows the referenced Page",
     async (keys) => {

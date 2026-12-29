@@ -72,11 +72,12 @@ renderer `console.error` and writes screenshots plus `report.json` under
 ### Keyboard navigation and typing
 
 Run these commands after the static frontend build. To compare packaged builds,
-set `DOXMIND_TEST_APP` to each executable in turn. Both checks create their own
+set `DOXMIND_TEST_APP` to each executable in turn. All checks create their own
 profile and synthetic Markdown files.
 
 ```bash
 npm run test:electron-navigation
+npm run test:electron-writing
 npm run --silent bench:electron-edit -- 300
 npm run --silent bench:electron-edit -- 1000
 ```
@@ -90,6 +91,14 @@ intercepted in memory. The paste event uses that captured text. Neither step
 needs the system clipboard. The check compares every file against its expected
 bytes and records keydown-to-focus timings and screenshots in
 `test-results/navigation/`.
+
+The writing check splits and rejoins paragraphs, verifies undo and redo at
+emoji and formatting boundaries, and commits Chinese input through Chromium's
+composition events. It filters incoming links from selected text, checks the
+surrounding section and the exact Markdown captured in memory, then restores
+the selection. It also restarts the application twice. Welcome must resume at
+the last body column in one action, and open the folder safely if that Page
+has since moved. Screenshots go to `test-results/writing/`.
 
 The typing benchmark inserts one Chinese character at a time. The JSON includes
 all samples and excludes the first five from the summary. `raf` ends at the
@@ -153,6 +162,7 @@ npm run electron:smoke
 npm run test:electron-gui
 npm run test:electron-continuity
 npm run test:electron-navigation
+npm run test:electron-writing
 ```
 
 The continuity suite uses two temporary folders and an isolated profile.

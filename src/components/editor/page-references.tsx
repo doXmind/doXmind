@@ -11,7 +11,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useTranslations } from "next-intl";
-import { Check, Copy, Search } from "lucide-react";
+import { Check, Copy, Search, X } from "lucide-react";
 import { Lexer } from "marked";
 import { Modal, ModalHeader } from "@/components/ui/modal";
 import { resolveWikiLinkTarget } from "@/editor/markdown-block/wiki-link";
@@ -27,10 +27,12 @@ import { usePageSessionStore } from "@/stores/page-session-store";
 export function PageReferences({
   root,
   pageId,
+  initialFilter,
   onClose,
 }: {
   root: string;
   pageId: string;
+  initialFilter?: string;
   onClose: () => void;
 }) {
   const t = useTranslations("editor");
@@ -42,14 +44,17 @@ export function PageReferences({
   const [status, setStatus] = useState<
     "checking" | "stale" | "copied" | "lineOnly" | "copyFailed" | null
   >(null);
-  const [filter, setFilter] = useState<string | null>(null);
+  const [filter, setFilter] = useState<string | null>(initialFilter ?? null);
+  const filterInput = useRef<HTMLInputElement | null>(null);
   const [active, setActive] = useState(0);
 
   // Capture focus after the command palette hands it back, before the modal focuses its header.
   const focusFilter = useCallback((field: HTMLInputElement | null) => {
+    filterInput.current = field;
     if (!field || field === document.activeElement) return;
     restoreFocus.current = captureKeyboardFocus();
     field.focus({ preventScroll: true });
+    if (field.value) field.select();
   }, []);
 
   useEffect(() => {
@@ -73,8 +78,10 @@ export function PageReferences({
     if (!Array.isArray(results)) return [];
     const query = filter?.trim().normalize().toLowerCase();
     if (!query) return results;
-    return results.filter(({ path, excerpt }) =>
-      [path, excerpt].some((text) => text.normalize().toLowerCase().includes(query))
+    return results.filter(({ path, section, excerpt, previousLine, nextLine }) =>
+      [path, section, excerpt, previousLine, nextLine].some((text) =>
+        text?.normalize().toLowerCase().includes(query)
+      )
     );
   }, [results, filter]);
   const checking = status === "checking";
@@ -177,21 +184,51 @@ export function PageReferences({
     }
   };
 
-  const summary = ({ path, line, excerpt }: PageReference) => (
-    <>
-      <span className="flex items-baseline justify-between gap-2 text-xs font-medium text-muted-foreground">
-        <span className="min-w-0 break-all">{path}</span>
-        <span className="shrink-0 tabular-nums">{sidebar("linkBodyLine", { line })}</span>
-      </span>
-      <span className="mt-1 block break-words text-sm">{excerpt}</span>
-    </>
-  );
+  const summary = (row: PageReference) => {
+    const { path, section, line, excerpt, previousLine, nextLine } = row;
+    const preview = row === selected && (previousLine || nextLine);
+    return (
+      <>
+        <span className="flex items-baseline justify-between gap-2 text-xs font-medium text-muted-foreground">
+          <span className="flex min-w-0 gap-1">
+            <span className="truncate" title={path}>
+              {path}
+            </span>
+            {section && (
+              <>
+                <span aria-hidden>›</span>
+                <span className="truncate" title={section}>
+                  {section}
+                </span>
+              </>
+            )}
+          </span>
+          <span className="shrink-0 tabular-nums">{sidebar("linkBodyLine", { line })}</span>
+        </span>
+        {preview && previousLine && (
+          <span className="mt-1 block break-words text-xs text-muted-foreground">
+            {previousLine}
+          </span>
+        )}
+        <span className="mt-1 block break-words text-sm">{excerpt}</span>
+        {preview && nextLine && (
+          <span className="mt-1 block break-words text-xs text-muted-foreground">{nextLine}</span>
+        )}
+        {preview && (
+          <span className="mt-1 block text-xs text-muted-foreground">
+            {t("referenceCopyScope", { line })}
+          </span>
+        )}
+      </>
+    );
+  };
 
   return (
     <Modal
       open
       onClose={dismiss}
       animateOnMount={false}
+      editorOverlay
       className="flex max-h-[90vh] max-w-xl flex-col overflow-auto"
     >
       <ModalHeader onClose={dismiss}>
@@ -250,7 +287,7 @@ export function PageReferences({
               ref={focusFilter}
               role="combobox"
               aria-label={t("referenceFilter")}
-              placeholder={t("referenceFilter")}
+              placeholder={t("referenceFilterHint")}
               aria-controls={listId}
               aria-keyshortcuts="ArrowUp ArrowDown Enter Escape"
               aria-expanded={matches.length > 0}
@@ -274,6 +311,23 @@ export function PageReferences({
                 setStatus(null);
               }}
             />
+            {filter && (
+              <button
+                type="button"
+                disabled={checking}
+                aria-label={t("clearReferenceFilter")}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setFilter("");
+                  setActive(0);
+                  setStatus(null);
+                  filterInput.current?.focus({ preventScroll: true });
+                }}
+              >
+                <X aria-hidden className="h-3.5 w-3.5" />
+              </button>
+            )}
             {Array.isArray(results) && results.length > 0 && (
               <span role="status" className="text-xs tabular-nums text-muted-foreground">
                 {t("referenceCount", { count: matches.length })}

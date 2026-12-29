@@ -68,6 +68,8 @@
     "keyboardShortcuts": "Keyboard shortcuts"
   },
   "editor": {
+    "referencesLabel": "References",
+    "clearReferenceFilter": "Clear reference filter",
     "viewReferences": "View references",
     "scanningReferences": "Checking links in saved Pages…",
     "referencesFailed": "Could not check every Page. Make sure the files are readable and try again.",
@@ -75,6 +77,8 @@
     "noReferences": "No other saved Pages link here.",
     "referenceTitle": "Links from saved Pages",
     "referenceFilter": "Filter by file name or context",
+    "referenceFilterHint": "Filter by file name, section or context",
+    "referenceCopyScope": "Copies line {line} only",
     "referenceCount": "{count, plural, one {# line} other {# lines}}",
     "referenceNoMatches": "No matching references.",
     "referenceCopy": "Copy with source",
@@ -370,6 +374,8 @@
     "recentWorkspaces": "Recent workspaces",
     "noRecentWorkspaces": "No recent workspaces",
     "continueWriting": "Continue writing",
+    "resumeLine": "Line {line}",
+    "resumeUnavailable": "Could not reopen the last page. Choose a page from the workspace.",
     "resume": "Resume",
     "openFile": "Open file",
     "openFolder": "Open folder",
