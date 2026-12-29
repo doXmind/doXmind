@@ -55,7 +55,7 @@ describe("StratigraphyWelcome", () => {
       />
     );
 
-    expect(screen.getByText("Welcome to doxmind.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("doXmind");
     expect(screen.getByRole("button", { name: /new/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /open folder/i })).toBeInTheDocument();
     expect(screen.queryByText("01")).not.toBeInTheDocument();
@@ -63,7 +63,7 @@ describe("StratigraphyWelcome", () => {
     expect(screen.queryByText("03")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /pick up tomorrow/i })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "New" }));
+    await user.click(screen.getByRole("button", { name: "New page" }));
     await user.click(screen.getByRole("button", { name: "Open Folder" }));
 
     expect(onOpenFolder).toHaveBeenCalledOnce();
@@ -89,6 +89,16 @@ describe("StratigraphyWelcome", () => {
             wordCount: 0,
             preview: "/tmp/work",
           },
+          {
+            absolutePath: "/tmp/work/Proof.pdf",
+            workspacePath: "/tmp/work",
+            name: "Proof.pdf",
+            documentType: "pdf",
+            lastOpened: "",
+            editCount: 0,
+            wordCount: 0,
+            preview: "",
+          },
         ]}
         recentWorkspaces={[{ path: "/tmp/notes", name: "notes", parent: "/tmp" }]}
         isDesktopShell={false}
@@ -102,7 +112,7 @@ describe("StratigraphyWelcome", () => {
       />
     );
 
-    expect(screen.getByText("Welcome back.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Continue writing/ })).toBeNull();
     expect(screen.getByText("Recent")).toBeInTheDocument();
     expect(screen.getByText("Quick actions")).toBeInTheDocument();
     expect(screen.queryByText("Last opened")).toBeNull();
@@ -114,6 +124,12 @@ describe("StratigraphyWelcome", () => {
     expect(folderButton).toBeInTheDocument();
     expect(fileButton).toBeInTheDocument();
     expect(fileButton).toHaveAttribute("title", "/tmp/work/Project.md");
+    expect(folderButton.querySelector("svg")).toHaveAttribute("data-glyph", "Folder");
+    expect(fileButton.querySelector("svg")).toHaveAttribute("data-glyph", "FileText");
+    expect(screen.getByTitle("/tmp/work/Proof.pdf").querySelector("svg")).toHaveAttribute(
+      "data-glyph",
+      "PdfGlyph"
+    );
     // The folder layer precedes the file layer in the DOM.
     expect(
       folderButton.compareDocumentPosition(fileButton) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -211,8 +227,11 @@ describe("StratigraphyWelcome", () => {
     expect(first).toHaveAccessibleDescription(/Study.*Research/);
     expect(second).toHaveAccessibleDescription(/Study.*Archive/);
     await user.tab();
-    expect(screen.getByTitle("/Research/Study")).toHaveFocus();
+    expect(first).toHaveFocus();
+    expect(first).toHaveTextContent("Plan");
     await user.tab();
+    expect(screen.getByTitle("/Research/Study")).toHaveFocus();
+    await user.tab({ shift: true });
     expect(first).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(onOpenRecentWorkspace).toHaveBeenCalledWith("/Research/Study", "Drafts/Plan.md");
@@ -237,7 +256,7 @@ describe("StratigraphyWelcome", () => {
       />
     );
 
-    await user.click(screen.getByRole("button", { name: "New" }));
+    await user.click(screen.getByRole("button", { name: "New page" }));
 
     expect(onCreateNew).toHaveBeenCalledOnce();
   });
@@ -419,7 +438,7 @@ describe("WelcomeScreen store wiring", () => {
 
     renderWithIntl(<WelcomeScreen />);
 
-    await user.click(screen.getByRole("button", { name: "New" }));
+    await user.click(screen.getByRole("button", { name: "New page" }));
 
     const state = useFileStore.getState();
     expect(state.transientFile?.name).toBe("Untitled-1.md");

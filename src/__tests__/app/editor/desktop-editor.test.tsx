@@ -5,6 +5,8 @@ import { useFileStore, type FileItem } from "@/stores/file-store";
 import { useLayoutStore } from "@/stores/layout-store";
 import { usePageSessionStore } from "@/stores/page-session-store";
 
+vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+
 vi.mock("@/components/layout/app-shell", () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
@@ -75,6 +77,12 @@ describe("DesktopEditor welcome shell", () => {
     usePageSessionStore.setState({ outlineSession: null, revealRequest: null });
   });
 
+  it("starts at the welcome actions when there is no navigation to skip", () => {
+    render(<DesktopEditor />);
+    expect(screen.getByTestId("welcome-screen")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "skipToContent" })).toBeNull();
+  });
+
   it("keeps the workspace home visible when a folder is mounted with no selected file", () => {
     useFileStore.setState({
       openTarget: "folder",
@@ -88,6 +96,10 @@ describe("DesktopEditor welcome shell", () => {
 
     expect(screen.getByTestId("files-sidebar")).toBeInTheDocument();
     expect(screen.getByTestId("workspace-home")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "skipToContent" })).toHaveAttribute(
+      "href",
+      "#main-content"
+    );
     expect(screen.queryByTestId("document-workspace")).not.toBeInTheDocument();
   });
 

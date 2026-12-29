@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactPath } from "@/components/welcome/stratigraphy";
+import { compactPath, workspaceLabel } from "@/components/welcome/compact-path";
 
 describe("compactPath (welcome recent rows)", () => {
   it("abbreviates the macOS home directory to ~", () => {
@@ -30,5 +30,12 @@ describe("compactPath (welcome recent rows)", () => {
 
   it("returns / for the filesystem root", () => {
     expect(compactPath("/")).toBe("/");
+    expect(workspaceLabel("/")).toEqual({ name: "/", parent: "" });
+  });
+
+  it("keeps Windows parent paths compact without adding a Unix root", () => {
+    const { name, parent } = workspaceLabel("C:\\Users\\alex\\Documents\\Notes\\");
+    expect(name).toBe("Notes");
+    expect(compactPath(parent)).toBe("~/Documents");
   });
 });

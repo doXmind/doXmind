@@ -9,7 +9,7 @@ export function DocumentGlyph({
   className,
   active,
 }: {
-  file: FileItem;
+  file: Pick<FileItem, "name" | "documentType" | "isAsset" | "storageHandle">;
   className: string;
   active?: boolean;
 }) {

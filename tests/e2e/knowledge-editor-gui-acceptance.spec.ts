@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const screenshotDir = join(process.cwd(), "test-results", "gui-acceptance");
 const runtimeFailures = new WeakMap<Page, string[]>();
@@ -94,7 +94,7 @@ test("creates and reopens today's ordinary Markdown Daily Note", async ({ page }
   await page.goto(`/editor?folder=${encodeURIComponent(workspaceDir)}`, {
     waitUntil: "networkidle",
   });
-  await expect(page.getByRole("heading", { name: "This folder is ready." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: basename(workspaceDir), level: 1 })).toBeVisible();
   const key = await page.evaluate(() => {
     const date = new Date();
     return [date.getFullYear(), date.getMonth() + 1, date.getDate()]

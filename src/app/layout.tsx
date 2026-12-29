@@ -120,9 +120,6 @@ export default function RootLayout({
       <body className={`${inter.variable} font-sans antialiased`} suppressHydrationWarning>
         <ClientIntlProvider>
           <Providers>
-            <a href="#main-content" className="skip-to-content">
-              Skip to content
-            </a>
             {children}
             <InlineErrorBanner />
             <ProgressToast />

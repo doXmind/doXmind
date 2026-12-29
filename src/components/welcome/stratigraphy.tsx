@@ -2,10 +2,13 @@
 
 import { useId, useMemo, useRef, useState } from "react";
 import { useFormatter, useLocale, useNow, useTranslations } from "next-intl";
-import { ArrowRight, ArrowUpRight, FilePlus, FileText, FolderOpen } from "@/components/icons";
+import { ArrowRight, FilePlus, FileText, Folder, FolderOpen } from "@/components/icons";
+import { DocumentGlyph } from "@/components/icons/document-glyphs";
 import { Logo } from "@/components/ui/logo";
+import { LaunchChoice, ResumePage } from "./launch-actions";
+import { compactPath } from "./compact-path";
 import styles from "./launch.module.css";
-import type { WelcomeVariantProps } from "@/components/welcome/types";
+import type { WelcomeRecentFile, WelcomeVariantProps } from "@/components/welcome/types";
 
 const LAYER_LIMIT = 6;
 
@@ -16,70 +19,41 @@ interface RecentEntry {
   preview: string;
   opened?: number;
   words?: number;
-  isDocument: boolean;
+  file?: WelcomeRecentFile;
   onActivate: () => void;
   resume?: { path: string; line: number; onActivate: () => void };
 }
 
-/**
- * Compact an absolute path for display: abbreviate the home directory to `~`
- * and middle-ellipsize deep paths so the meaningful tail (the segments nearest
- * the file) stays visible instead of being clipped by CSS `truncate`. The full
- * path remains available via the row's `title` tooltip.
- */
-export function compactPath(rawPath: string): string {
-  const normalized = rawPath.replaceAll("\\", "/").replace(/\/+$/, "");
-  if (!normalized) return rawPath;
-  const home = normalized
-    .replace(/^\/Users\/[^/]+(?=\/|$)/, "~")
-    .replace(/^[A-Za-z]:\/Users\/[^/]+(?=\/|$)/, "~")
-    .replace(/^\/home\/[^/]+(?=\/|$)/, "~");
-  const hasRoot = home.startsWith("/");
-  const parts = home.split("/").filter(Boolean);
-  if (parts.length <= 5) return home || "/";
-  const compact = [...parts.slice(0, 2), "…", ...parts.slice(-2)].join("/");
-  return hasRoot ? `/${compact}` : compact;
-}
-
 type Actions = Pick<WelcomeVariantProps, "onCreateNew" | "onOpenFolder">;
 
-function FirstRunState({ onCreateNew, onOpenFolder }: Actions) {
+function FirstRunState({
+  onCreateNew,
+  onOpenFolder,
+  isDesktopShell,
+}: Actions & Pick<WelcomeVariantProps, "isDesktopShell">) {
   const t = useTranslations("welcome");
-  const actions = [
-    {
-      title: t("firstRunNewTitle"),
-      body: t("firstRunNewBody"),
-      icon: FilePlus,
-      onClick: onCreateNew,
-    },
-    {
-      title: t("firstRunOpenFolderTitle"),
-      body: t("firstRunOpenFolderBody"),
-      icon: FolderOpen,
-      onClick: onOpenFolder,
-    },
-  ];
-
   return (
     <>
-      <Logo animated={false} />
-      <span className="sr-only">{t("firstRunTag")}</span>
-      <h1 className={styles.heading}>{t("firstRunHeading")}</h1>
-      <div className="mt-9 divide-y divide-border border-y border-border">
-        {actions.map(({ title, body, icon: Icon, onClick }) => (
-          <div key={title} className="py-1.5">
-            <button type="button" onClick={onClick} aria-label={title} className={styles.item}>
-              <Icon className="mr-1 h-5 w-5 shrink-0" aria-hidden />
-              <span className="flex-1">
-                <span className="block text-lg font-semibold">{title}</span>
-                <span className="mt-1 block leading-relaxed text-muted-foreground">{body}</span>
-              </span>
-              <ArrowRight className={styles.arrow + " h-4 w-4 shrink-0"} aria-hidden />
-            </button>
-          </div>
-        ))}
+      <header className="flex flex-col items-center text-center">
+        <Logo animated={false} />
+        <h1 className="sr-only">{t("firstRunTag")}</h1>
+        <p className={styles.intro}>{t("firstRunLocalNote")}</p>
+      </header>
+      <div className={styles.choices}>
+        <LaunchChoice
+          kind="write"
+          label={t("firstRunNewTitle")}
+          detail={t("firstRunNewBody")}
+          onClick={onCreateNew}
+        />
+        <LaunchChoice
+          kind="folder"
+          label={t("firstRunOpenFolderTitle")}
+          detail={t("firstRunOpenFolderBody")}
+          onClick={onOpenFolder}
+        />
       </div>
-      <p className="mt-6 leading-relaxed text-muted-foreground">{t("firstRunLocalNote")}</p>
+      {isDesktopShell && <p className={styles.hint}>{t("dropToOpen")}</p>}
     </>
   );
 }
@@ -89,31 +63,28 @@ function RecentState({ entries, onCreateNew, onOpenFolder }: Actions & { entries
   const format = useFormatter();
   const now = useNow();
   const listId = useId();
-  const canResume = entries.some((entry) => entry.resume);
+  const [latest] = entries;
   return (
     <>
-      <div className="flex items-center gap-4">
-        <Logo size="sm" animated={false} />
-        <span className="border-l border-border pl-4 text-muted-foreground">{t("recentTag")}</span>
-      </div>
-      <h1 className={styles.heading}>{t("recentHeading")}</h1>
-      <p className="text-ui-md mt-2 leading-relaxed text-muted-foreground">{t("recentBody")}</p>
-
-      <section className="mt-9">
-        <div className={styles.pair + " mb-2 text-sm font-medium text-muted-foreground"}>
-          <h2>{t("recentSectionTitle")}</h2>
-          {canResume && (
-            <span aria-hidden className={styles.resumeHeading}>
-              {t("continueWriting")}
-            </span>
-          )}
-        </div>
-        <ol className="divide-y divide-border border-y border-border">
+      <Logo animated={false} />
+      <h1 className="sr-only">{t("recentTag")}</h1>
+      {latest.resume && (
+        <ResumePage
+          path={latest.resume.path}
+          line={latest.resume.line}
+          workspace={latest.title}
+          describedBy={listId + 0}
+          onClick={latest.resume.onActivate}
+        />
+      )}
+      <section className={styles.recents}>
+        <h2>{t("recentSectionTitle")}</h2>
+        <ol>
           {entries.map((entry, index) => {
-            const Icon = entry.isDocument ? FileText : FolderOpen;
-            const { resume } = entry;
+            // The first folder already has its own full-width resume target above.
+            const resume = index > 0 ? entry.resume : undefined;
             return (
-              <li key={entry.key} className="py-1">
+              <li key={entry.key}>
                 <div className={resume ? styles.pair : undefined}>
                   <button
                     type="button"
@@ -122,15 +93,14 @@ function RecentState({ entries, onCreateNew, onOpenFolder }: Actions & { entries
                     title={entry.key}
                     className={styles.item}
                   >
-                    <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden />
-                    <span className="min-w-0 flex-1">
-                      <bdi className="block truncate text-lg font-semibold">{entry.title}</bdi>
-                      <span
-                        className="mt-0.5 block truncate text-left text-muted-foreground"
-                        dir="rtl"
-                      >
-                        <bdi dir="ltr">{compactPath(entry.subtitle)}</bdi>
-                      </span>
+                    {entry.file ? (
+                      <DocumentGlyph file={entry.file} className="h-[18px] w-[18px] shrink-0" />
+                    ) : (
+                      <Folder className="h-[18px] w-[18px] shrink-0" />
+                    )}
+                    <bdi className={styles.name}>{entry.title}</bdi>
+                    <span className={styles.path} dir="rtl">
+                      <bdi dir="ltr">{compactPath(entry.subtitle)}</bdi>
                     </span>
                     {!!entry.words && (
                       <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
@@ -144,7 +114,6 @@ function RecentState({ entries, onCreateNew, onOpenFolder }: Actions & { entries
                         {format.relativeTime(entry.opened, now)}
                       </span>
                     )}
-                    <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
                   </button>
                   {resume && (
                     <button
@@ -159,22 +128,14 @@ function RecentState({ entries, onCreateNew, onOpenFolder }: Actions & { entries
                       title={resume.path}
                       className={styles.item}
                     >
-                      <FileText className="h-[18px] w-[18px] shrink-0" aria-hidden />
-                      <span className="min-w-0 flex-1">
-                        <span className={styles.resumeLabel + " text-sm text-muted-foreground"}>
-                          {t("continueWriting")}
-                        </span>
-                        <span
-                          className="text-ui-md block truncate text-left font-semibold"
-                          dir="rtl"
-                        >
-                          <bdi dir="ltr">{resume.path}</bdi>
-                        </span>
-                        <span className="mt-0.5 block tabular-nums text-muted-foreground">
-                          {t("resumeLine", { line: resume.line })}
-                        </span>
+                      <FileText className="h-[18px] w-[18px] shrink-0" />
+                      <span className="truncate text-left" dir="rtl">
+                        <bdi dir="ltr">{resume.path}</bdi>
                       </span>
-                      <ArrowRight className={styles.arrow + " h-4 w-4 shrink-0"} aria-hidden />
+                      <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">
+                        {t("resumeLine", { line: resume.line })}
+                      </span>
+                      <ArrowRight className={styles.arrow} />
                     </button>
                   )}
                 </div>
@@ -186,22 +147,14 @@ function RecentState({ entries, onCreateNew, onOpenFolder }: Actions & { entries
           })}
         </ol>
       </section>
-      <section className="mt-7 flex flex-wrap gap-2">
+      <section className={styles.actions}>
         <h2 className="sr-only">{t("quickActions")}</h2>
-        <button
-          type="button"
-          onClick={onCreateNew}
-          className={styles.action + " " + styles.primary}
-        >
-          <FilePlus className="h-4 w-4" aria-hidden />
+        <button type="button" onClick={onCreateNew} className={styles.action}>
+          <FilePlus className="h-4 w-4" />
           {t("actionNew")}
         </button>
-        <button
-          type="button"
-          onClick={onOpenFolder}
-          className={styles.action + " border border-border"}
-        >
-          <FolderOpen className="h-4 w-4" aria-hidden />
+        <button type="button" onClick={onOpenFolder} className={styles.action}>
+          <FolderOpen className="h-4 w-4" />
           {t("actionOpenFolder")}
         </button>
       </section>
@@ -271,7 +224,6 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
       title: workspace.name,
       subtitle: workspace.parent,
       preview: "",
-      isDocument: false,
       onActivate: () => onOpenRecentWorkspace(workspace.path),
       resume: workspace.lastPage && {
         ...workspace.lastPage,
@@ -285,17 +237,13 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
       preview: file.preview,
       opened: Date.parse(file.lastOpened),
       words: file.wordCount,
-      isDocument: true,
+      file,
       onActivate: () => onOpenRecentFile(file),
     }));
     return [...folderEntries, ...fileEntries].slice(0, LAYER_LIMIT);
   }, [recentFiles, recentWorkspaces, onOpenRecentFile, onOpenRecentWorkspace]);
 
-  // First-run = brand-new user with no document or workspace history at all.
-  // The standard list/header chrome doesn't make sense here — there's nothing
-  // to label and nothing to show — so swap to a typographic welcome that
-  // points at the action bar below.
-  const isFirstRun = recentFiles.length === 0 && recentWorkspaces.length === 0;
+  const isFirstRun = recentEntries.length === 0;
 
   return (
     <div
@@ -315,7 +263,11 @@ export function StratigraphyWelcome(props: WelcomeVariantProps) {
       <div className={styles.surface}>
         <div className={styles.content}>
           {isFirstRun ? (
-            <FirstRunState onCreateNew={onCreateNew} onOpenFolder={onOpenFolder} />
+            <FirstRunState
+              isDesktopShell={props.isDesktopShell}
+              onCreateNew={onCreateNew}
+              onOpenFolder={onOpenFolder}
+            />
           ) : (
             <RecentState
               entries={recentEntries}

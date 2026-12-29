@@ -1,6 +1,7 @@
 "use client";
 
 import { type CSSProperties, useEffect, useState } from "react";
+import { useTranslations } from "next-intl";
 import { CommandPalette } from "@/components/ui/command-palette";
 import { QuickSwitcher } from "@/components/ui/quick-switcher";
 import { KeyboardShortcutsModal } from "@/components/ui/keyboard-shortcuts-modal";
@@ -25,6 +26,7 @@ import { MarkdownSkeleton } from "@/components/workspace/markdown-skeleton";
 import { cn } from "@/lib/utils";
 
 export function DesktopEditor() {
+  const t = useTranslations("common");
   const currentFileId = useFileStore((s) => s.currentFileId);
   const currentFile = useFileStore((s) =>
     s.currentFileId ? s.files.find((file) => file.id === s.currentFileId) : undefined
@@ -102,6 +104,11 @@ export function DesktopEditor() {
 
   return (
     <AppShell hideHeader>
+      {(hasOpenTarget || currentFile) && (
+        <a href="#main-content" className="skip-to-content">
+          {t("skipToContent")}
+        </a>
+      )}
       <KeyboardOverlays />
       <div className="desktop-window-shell relative flex h-full flex-col" style={shellStyle}>
         {/* Header floats above the scroll surfaces, but paints an opaque

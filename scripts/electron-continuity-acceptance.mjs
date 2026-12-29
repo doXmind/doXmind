@@ -122,7 +122,7 @@ async function checkLongDocument() {
   console.log("PASS long document, IME composition, exact save and caret capture on quit");
 
   await start();
-  await text("Study").click();
+  await page.getByTitle(study, { exact: true }).click();
   await page.getByRole("button", { name: /Long document.md.*Line 4/ }).click();
   await expect(field()).toHaveValue(committed);
   await expect(field()).toBeFocused();
@@ -174,7 +174,8 @@ try {
   console.log("PASS cancel keeps body and leaves disk unchanged");
   await changeWorkspace();
   await button("Save").click();
-  await text("This folder is ready.").waitFor();
+  await page.getByRole("heading", { name: "Writing", exact: true }).waitFor();
+  await button("New page").waitFor();
   assert.equal(await read(), saved);
   console.log("PASS save before replacing workspace");
   await button("Search").click();
@@ -188,7 +189,8 @@ try {
   await button("Search").click();
   await button("Switch workspace").click();
   await text("Study").click();
-  await page.getByRole("heading", { name: "Continue writing" }).waitFor();
+  await page.getByRole("heading", { name: "Study", exact: true }).waitFor();
+  await page.getByRole("button", { name: /Continue writing.*Plan.md.*Line 3/ }).waitFor();
   await snap("home");
   await page.getByRole("button", { name: /Plan.md.*Line 3/ }).click();
   await expect(editor().locator("textarea:visible").first()).toHaveValue("Before edits saved");
@@ -196,7 +198,8 @@ try {
   await button("Switch workspace").click();
   await text("Writing").click();
   await button("Don't Save").click();
-  await text("This folder is ready.").waitFor();
+  await page.getByRole("heading", { name: "Writing", exact: true }).waitFor();
+  await button("New page").waitFor();
   assert.equal(await read(), saved);
   console.log("PASS return to body line and explicitly discard next edit");
   await expect
@@ -205,7 +208,7 @@ try {
   const origin = new URL(page.url()).origin;
   await stop();
   await start();
-  await text("Study").click();
+  await page.getByTitle(study, { exact: true }).click();
   await page.getByRole("button", { name: /Plan.md.*Line 3/ }).click();
   await expect(editor().locator("textarea:visible").first()).toHaveValue("Before edits saved");
   const prefs = await page.evaluate(() => window.__DOXMIND_DESKTOP__.preferences);

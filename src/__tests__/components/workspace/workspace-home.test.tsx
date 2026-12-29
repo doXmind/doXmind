@@ -45,7 +45,13 @@ describe("WorkspaceHome", () => {
     navigate.mockReset();
     usePageSessionStore.getState().clearReveal();
     useRecentPages.getState().clear();
-    useFileStore.setState({ files: [plan], rootPath: "/projects", openTarget: "folder" });
+    useFileStore.setState({
+      files: [plan],
+      rootPath: "/projects",
+      openTarget: "folder",
+      isLoading: false,
+      isSynced: true,
+    });
   });
 
   it("shows only existing Pages in this root and requests the last active line after navigation", async () => {
@@ -107,7 +113,35 @@ describe("WorkspaceHome", () => {
     useFileStore.setState({ files: [{ ...plan, documentType: "pdf" }] });
     useRecentPages.getState().remember("/projects", "notes/Plan.md", 17);
     showHome();
-    expect(screen.getByRole("heading", { name: "This folder is ready." })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 1, name: "projects" })).toBeVisible();
     expect(screen.queryByRole("button", { name: /Plan.md/ })).toBeNull();
+  });
+
+  it("keeps the folder name in view but waits for the initial scan before offering creation", () => {
+    const rootPath = "/Users/alex/Documents/notes/Study";
+    useFileStore.setState({ rootPath, files: [], isLoading: true, isSynced: false });
+    showHome();
+    expect(screen.getByRole("heading", { level: 1, name: "Study" })).toBeVisible();
+    expect(screen.getByTitle(rootPath)).toHaveTextContent("~/Documents/notes");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("accepts one create at a time and re-enables actions if navigation is cancelled", async () => {
+    const { createFile } = useFileStore.getState();
+    const create = vi.fn().mockResolvedValue("created");
+    useFileStore.setState({ createFile: create });
+    navigate.mockResolvedValue(false);
+    try {
+      showHome();
+      const button = screen.getByRole("button", { name: "New page" });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(screen.getByRole("button", { name: "Today's Daily Note" })).toBeDisabled();
+      await waitFor(() => expect(button).toBeEnabled());
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith("created");
+    } finally {
+      useFileStore.setState({ createFile });
+    }
   });
 });
