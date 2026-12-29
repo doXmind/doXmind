@@ -83,8 +83,13 @@ npm run --silent bench:electron-edit -- 1000
 
 The navigation check alternates between two Pages 20 times, checks each caret,
 then filters references and lands at a link after an emoji in a CRLF document.
-It records keydown-to-focus timings and screenshots in `test-results/navigation/`
-and verifies the workspace is byte-identical on exit.
+It also checks rich-text caret restoration, replacing a Block selection, undo
+and redo, following a pasted Wiki link, and dragging to the end of a Page.
+The desktop copy command runs through IPC with the final clipboard write
+intercepted in memory. The paste event uses that captured text. Neither step
+needs the system clipboard. The check compares every file against its expected
+bytes and records keydown-to-focus timings and screenshots in
+`test-results/navigation/`.
 
 The typing benchmark inserts one Chinese character at a time. The JSON includes
 all samples and excludes the first five from the summary. `raf` ends at the

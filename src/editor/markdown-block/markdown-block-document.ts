@@ -136,6 +136,8 @@ export type MarkdownBlockCommand =
       type: "replaceBlocks";
       blockIds: readonly string[];
       markdown: string;
+      /** A clipboard replacement restores the original selection direction on undo. */
+      pasteSelection?: { anchorId: string; focusId: string };
     }
   | {
       type: "setKind";
@@ -190,6 +192,7 @@ interface MarkdownBlockSource {
 interface MarkdownBlockState {
   markdown: string;
   blocks: MarkdownBlockSpan[];
+  paste?: { anchorId: string; focusId: string; targetId: string };
 }
 
 type ListItemBlockKind = "bullet_list_item" | "ordered_list_item" | "task_list_item";
@@ -293,11 +296,20 @@ export class MarkdownBlockDocument {
     this.lastTypedEdit = null;
   }
 
+  get undoPasteSelection() {
+    const paste = this.undoStack.at(-1)?.paste;
+    return paste ? { anchorId: paste.anchorId, focusId: paste.focusId } : null;
+  }
+
+  get redoPasteTarget() {
+    return this.redoStack.at(-1)?.paste?.targetId;
+  }
+
   undo(): MarkdownBlockSnapshot {
     this.lastTypedEdit = null;
     const previous = this.undoStack.pop();
     if (!previous) return this.getSnapshot();
-    this.pushRedo(this.cloneState());
+    this.pushRedo(this.cloneState(previous.paste));
     this.restoreState(previous);
     this.revision += 1;
     return this.getSnapshot();
@@ -307,7 +319,7 @@ export class MarkdownBlockDocument {
     this.lastTypedEdit = null;
     const next = this.redoStack.pop();
     if (!next) return this.getSnapshot();
-    this.pushUndo(this.cloneState());
+    this.pushUndo(this.cloneState(next.paste));
     this.restoreState(next);
     this.revision += 1;
     return this.getSnapshot();
@@ -497,6 +509,7 @@ export class MarkdownBlockDocument {
       // so an unverifiable drop is refused outright rather than landed as source.
       if (normalized === null) return { snapshot: this.getSnapshot() };
       reordered.splice(beforeIndex, 0, ...normalized);
+      preservePageEnding(reordered, sourceBlocks[sourceBlocks.length - 1]);
       for (const boundaryIndex of [beforeIndex - 1, beforeIndex + selected.length - 1]) {
         if (boundaryIndex < 0 || boundaryIndex >= reordered.length - 1) continue;
         // Looseness belongs to the list, not to the Block that arrived in it, so it is read from
@@ -634,19 +647,31 @@ export class MarkdownBlockDocument {
       );
       const previous = sourceBlocks[firstIndex - 1];
       const following = sourceBlocks[firstIndex + length];
-      if (previous) {
+      const last = replacements.length - 1;
+      if (command.pasteSelection && !splitBlockSource(replacements[last].raw).separator) {
+        // A clipboard fragment usually omits the separator owned by the last selected Block.
+        replacements[last].raw += splitBlockSource(
+          sourceBlocks[firstIndex + length - 1].raw
+        ).separator;
+      }
+      if (
+        previous &&
+        !(command.pasteSelection && hasSingleLineBoundary(previous, replacements[0]))
+      ) {
         sourceBlocks[firstIndex - 1] = ensureDeletionBoundary(previous, replacements[0], newline);
       }
-      if (following) {
-        const lastReplacementIndex = replacements.length - 1;
-        replacements[lastReplacementIndex] = ensureDeletionBoundary(
-          replacements[lastReplacementIndex],
-          following,
-          newline
-        );
+      if (
+        following &&
+        !(command.pasteSelection && hasSingleLineBoundary(replacements[last], following))
+      ) {
+        replacements[last] = ensureDeletionBoundary(replacements[last], following, newline);
       }
 
-      this.recordHistory();
+      this.recordHistory(
+        command.pasteSelection
+          ? { ...command.pasteSelection, targetId: replacements[last].id }
+          : undefined
+      );
       sourceBlocks.splice(firstIndex, length, ...replacements);
       this.commitSources(sourceBlocks);
       this.revision += 1;
@@ -734,9 +759,10 @@ export class MarkdownBlockDocument {
       reordered.splice(index, 1);
       const removalBoundaryIndex = index - 1;
       if (removalBoundaryIndex >= 0 && removalBoundaryIndex < reordered.length - 1) {
-        reordered[removalBoundaryIndex] = ensureBlockBoundary(
+        reordered[removalBoundaryIndex] = ensureMovedBlockBoundary(
           reordered[removalBoundaryIndex],
           reordered[removalBoundaryIndex + 1],
+          null,
           preferredLineEnding(
             reordered[removalBoundaryIndex].raw,
             reordered[removalBoundaryIndex + 1].raw,
@@ -751,13 +777,15 @@ export class MarkdownBlockDocument {
       if (beforeIndex < 0) throw new Error(`unknown before block: ${command.beforeId}`);
       this.recordHistory();
       reordered.splice(beforeIndex, 0, block);
+      preservePageEnding(reordered, sourceBlocks[sourceBlocks.length - 1]);
       // Only the two boundaries touching the insertion point are new. Do not
       // normalize unrelated blocks merely because one block moved.
       for (const boundaryIndex of [beforeIndex - 1, beforeIndex]) {
         if (boundaryIndex >= 0 && boundaryIndex < reordered.length - 1) {
-          reordered[boundaryIndex] = ensureBlockBoundary(
+          reordered[boundaryIndex] = ensureMovedBlockBoundary(
             reordered[boundaryIndex],
             reordered[boundaryIndex + 1],
+            null,
             preferredLineEnding(
               reordered[boundaryIndex].raw,
               reordered[boundaryIndex + 1].raw,
@@ -1224,8 +1252,9 @@ export class MarkdownBlockDocument {
     this.blocks = spansFromSources(blocks);
   }
 
-  private cloneState(): MarkdownBlockState {
+  private cloneState(paste?: MarkdownBlockState["paste"]): MarkdownBlockState {
     return {
+      paste,
       markdown: this.markdown,
       blocks: this.blocks.map((block) => ({ ...block })),
     };
@@ -1236,8 +1265,8 @@ export class MarkdownBlockDocument {
     this.blocks = state.blocks.map((block) => ({ ...block }));
   }
 
-  private recordHistory(): void {
-    this.pushUndo(this.cloneState());
+  private recordHistory(paste?: MarkdownBlockState["paste"]): void {
+    this.pushUndo(this.cloneState(paste));
     this.redoStack = [];
   }
 
@@ -1431,6 +1460,19 @@ function ensureBlockBoundary(
   };
 }
 
+// The closing separator belongs to the Page. Exchange it with the gap left by
+// the new last Block before repairing the two newly adjacent boundaries.
+function preservePageEnding(reordered: MarkdownBlockSource[], previous: MarkdownBlockSource): void {
+  const end = reordered.length - 1;
+  const last = reordered[end];
+  if (last.id === previous.id) return;
+  const index = reordered.findIndex((block) => block.id === previous.id);
+  const moved = reordered[index];
+  const { content, separator } = splitBlockSource(last.raw);
+  reordered[index] = { ...moved, raw: splitBlockSource(moved.raw).content + separator };
+  reordered[end] = { ...last, raw: content + splitBlockSource(previous.raw).separator };
+}
+
 /**
  * `ensureBlockBoundary`, but a junction inside one list is written with the number of line endings
  * that list already used.
@@ -1448,7 +1490,7 @@ function ensureMovedBlockBoundary(
   newline: "\r\n" | "\n" | "\r"
 ): MarkdownBlockSource {
   if (looseness === null || !listItemsShareContainer(left, right)) {
-    return ensureBlockBoundary(left, right, newline);
+    return hasSingleLineBoundary(left, right) ? left : ensureBlockBoundary(left, right, newline);
   }
   const { content, separator } = splitBlockSource(left.raw);
   if (countLineEndings(separator) === looseness) return left;
@@ -1518,6 +1560,15 @@ function ensureDuplicateInsertionBoundary(
     return { ...left, raw: `${content}${newline}` };
   }
   return ensureBlockBoundary(left, right, newline);
+}
+
+// A heading can immediately precede prose. Keep a single authored line ending
+// only when the joined source still parses with a boundary at this offset.
+function hasSingleLineBoundary(left: MarkdownBlockSource, right: MarkdownBlockSource): boolean {
+  return (
+    countLineEndings(splitBlockSource(left.raw).separator) === 1 &&
+    scanMarkdownSource(left.raw + right.raw)[0]?.to === left.raw.length
+  );
 }
 
 function ensureDeletionBoundary(

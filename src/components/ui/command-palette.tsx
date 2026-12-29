@@ -12,6 +12,7 @@ import { bindingFor, useHotkeysStore } from "@/stores/hotkeys-store";
 import { createPortal } from "react-dom";
 import { ArrowRight, FilePlus, FileText, Keyboard, Palette, Search, X } from "lucide-react";
 import { cn, formatShortcut } from "@/lib/utils";
+import { captureKeyboardFocus } from "@/lib/keyboard-focus";
 import { MENU_PANEL_CLASS, MENU_ROW_CLASS } from "@/components/ui/dropdown-menu";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
 import { useFileStore } from "@/stores/file-store";
@@ -211,38 +212,14 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
     return Object.values(groupedCommands).flat();
   }, [groupedCommands]);
 
-  // Reset selection when query changes
-  React.useEffect(() => {
-    setSelectedIndex(0);
-  }, [query]);
-
-  // Focus input when opened, clear search state.
-  //
-  // The portal below used to be gated behind a `mounted` flag flipped in an
-  // effect — the usual client-only guard for `createPortal`. The palette does
-  // not need it: it is `import()`ed from an effect and can only ever mount in a
-  // browser. The gate cost a wasted render, and it made this focus a race. On
-  // the commit where `mounted` was still false the component rendered null, so
-  // `inputRef.current` was empty when this effect ran, and the
-  // `requestAnimationFrame` it used to schedule could fire before the `mounted`
-  // re-render had put the input in the DOM. Focus was then dropped silently and
-  // never retried: the dialog sat open with the caret still in the Page behind
-  // it, and everything the user typed went into their Markdown instead of the
-  // search box. The 300ms Suspense throttle on the old `next/dynamic` mount hid
-  // this, because a commit landing after 300ms of an idle main thread always won
-  // the race. Once the palette opened promptly the input took focus 3 times in
-  // 10 first-opens. Rendering the portal on the first commit means the ref is
-  // live by the time this effect runs: 10/10, with no frame to lose.
+  // Capture the editor selection and take input before the first frame.
   React.useLayoutEffect(() => {
-    const origin = document.activeElement;
+    const restore = captureKeyboardFocus();
     // Only auto-focus on desktop to avoid keyboard popup on mobile
     if (window.innerWidth >= 768) {
       inputRef.current?.focus();
     }
-    return () => {
-      if (origin instanceof HTMLElement && origin.isConnected)
-        origin.focus({ preventScroll: true });
-    };
+    return restore;
   }, []);
 
   // Scroll selected item into view
@@ -327,7 +304,10 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
             placeholder={t("placeholder")}
             className={cn(
               "flex-1 bg-transparent text-base md:text-sm",
@@ -389,7 +369,9 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
                           : "text-foreground hover:bg-accent"
                       )}
                       onClick={() => cmd.action()}
-                      onMouseEnter={() => setSelectedIndex(currentIndex)}
+                      // Filtering moves options under a stationary pointer. Only a real
+                      // pointer move should override the keyboard's first match.
+                      onMouseMove={() => setSelectedIndex(currentIndex)}
                     >
                       <span className="flex-shrink-0 text-muted-foreground">{cmd.icon}</span>
                       <div className="min-w-0 flex-1">

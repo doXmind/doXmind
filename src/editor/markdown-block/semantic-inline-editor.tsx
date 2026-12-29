@@ -1,6 +1,7 @@
 "use client";
 
 import { InlineImageChip } from "@/editor/markdown-block/inline-image-chip";
+import { formatShortcut } from "@/lib/utils";
 import {
   type ClipboardEvent,
   type CompositionEvent,
@@ -462,6 +463,7 @@ function SemanticSegment({
     content = (
       <span
         data-markdown-inline-wiki={segment.wikiTarget}
+        title={segment.wikiTarget + " · " + formatShortcut("Ctrl+Enter")}
         // Underlined, matching the preview. Without it a wiki link lost the underline the instant the
         // paragraph took a caret, and since `text-primary` resolves to the same near-black as body
         // text here, the underline is the entire affordance — the link simply stopped looking like

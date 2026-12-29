@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { FileText, FilePlus, Search } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { cn } from "@/lib/utils";
+import { captureKeyboardFocus } from "@/lib/keyboard-focus";
 import { MENU_PANEL_CLASS, MENU_ROW_CLASS } from "@/components/ui/dropdown-menu";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
 import { createPageForContext } from "@/lib/new-page";
@@ -33,8 +34,7 @@ export function QuickSwitcher() {
 function QuickSwitcherContent() {
   const [query, setQuery] = React.useState("");
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
-  const previousFocus = React.useRef<HTMLElement | null>(null);
-  const previousSelection = React.useRef<Range | null>(null);
+  const restoreFocus = React.useRef<(() => void) | null>(null);
   const composing = React.useRef(false);
   const listId = React.useId();
   const listRef = React.useRef<HTMLDivElement>(null);
@@ -78,28 +78,13 @@ function QuickSwitcherContent() {
   const selectedIndex = chosen >= 0 ? chosen : skipCurrent ? 1 : 0;
 
   React.useLayoutEffect(() => {
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== inputRef.current) {
-      previousFocus.current = active;
-      const selection = document.getSelection();
-      if (active.hasAttribute("contenteditable") && selection?.rangeCount) {
-        previousSelection.current = selection.getRangeAt(0).cloneRange();
-      }
-    }
+    if (document.activeElement !== inputRef.current) restoreFocus.current = captureKeyboardFocus();
     inputRef.current?.focus();
   }, []);
 
   const dismiss = React.useCallback(() => {
     setQuickSwitcherOpen(false);
-    const active = previousFocus.current;
-    if (!active?.isConnected) return;
-    active.focus({ preventScroll: true });
-    const range = previousSelection.current;
-    if (range && active.contains(range.commonAncestorContainer)) {
-      const selection = document.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    }
+    restoreFocus.current?.();
   }, [setQuickSwitcherOpen]);
 
   const openFile = React.useCallback(

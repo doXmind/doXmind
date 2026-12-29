@@ -98,6 +98,9 @@ describe("buildKnowledgeIndex", () => {
       {
         id: "source",
         path: "Notes/Source.md",
+        sourceTarget: "Notes/Source",
+        targetPath: "Notes/Target.md",
+        wikiTarget: "Target",
         revision: "r1",
         line: 3,
         column: "👩🏽‍💻 查阅 ".length,
@@ -106,6 +109,9 @@ describe("buildKnowledgeIndex", () => {
       {
         id: "source",
         path: "Notes/Source.md",
+        sourceTarget: "Notes/Source",
+        targetPath: "Notes/Target.md",
+        wikiTarget: null,
         revision: "r1",
         line: 7,
         column: 0,
@@ -114,6 +120,37 @@ describe("buildKnowledgeIndex", () => {
     ]);
     expect(adapter.read).toHaveBeenCalledTimes(2);
   });
+
+  it("qualifies return links from the writing Page and omits unsafe or ambiguous targets", async () => {
+    const target = pageEntry("target", "Notes/Target.md");
+    const sources = [
+      "Plan.md",
+      "Notes/Plan.md",
+      "A.md",
+      "A.markdown",
+      "Draft#2.md",
+      "Part|Alias.md",
+    ].map((path) => pageEntry(path, path));
+    const adapter = adapterFixture(
+      [target, ...sources],
+      new Map([
+        ["target", content(target, "")],
+        ...sources.map((entry) => [entry.handle.id, content(entry, "[[Notes/Target]]")] as const),
+      ])
+    );
+    const rows = await findPageReferences(adapter, "target");
+    expect(Object.fromEntries(rows.map(({ path, sourceTarget }) => [path, sourceTarget]))).toEqual({
+      "Plan.md": "/Plan",
+      "Notes/Plan.md": "Notes/Plan",
+      "A.md": null,
+      "A.markdown": null,
+      "Draft#2.md": null,
+      "Part|Alias.md": null,
+    });
+    expect(adapter.list).toHaveBeenCalledOnce();
+    expect(adapter.read).toHaveBeenCalledTimes(7);
+  });
+
   it("exposes canonical Page bodies through the read-only source index", async () => {
     const source = pageEntry("source", "Notes/Source.md");
     const target = pageEntry("target", "Notes/Target.md");

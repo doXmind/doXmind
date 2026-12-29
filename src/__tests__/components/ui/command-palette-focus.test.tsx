@@ -69,6 +69,39 @@ describe("Command palette focus", () => {
     });
   }
 
+  it("restores the moving end of a backward rich text selection on dismissal", () => {
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    editor.innerHTML = "<strong>中文🙂继续</strong>";
+    document.body.appendChild(editor);
+    try {
+      editor.focus();
+      const node = editor.firstChild!.firstChild!;
+      const selection = window.getSelection()!;
+      selection.setBaseAndExtent(node, 6, node, 4);
+      const { unmount } = render(withIntl(<CommandPalette open onClose={vi.fn()} />));
+      selection.removeAllRanges();
+      unmount();
+      expect(editor).toHaveFocus();
+      expect(selection.toString()).toBe("继续");
+      expect(selection.focusOffset).toBe(4);
+    } finally {
+      editor.remove();
+    }
+  });
+
+  it("keeps keyboard selection when filtering moves an option under a stationary pointer", () => {
+    openPage();
+    render(withIntl(<CommandPalette open onClose={vi.fn()} />));
+    const input = screen.getByLabelText("Search commands");
+    fireEvent.change(input, { target: { value: "backlinks" } });
+    const search = screen.getByRole("option", { name: /Search all Pages/ });
+    fireEvent.mouseEnter(search);
+    expect(search).toHaveAttribute("aria-selected", "false");
+    fireEvent.mouseMove(search, { clientX: 100, clientY: 50 });
+    expect(search).toHaveAttribute("aria-selected", "true");
+  });
+
   it("runs the matching command on Enter, only after composition finishes", () => {
     openPage();
     const show = vi.fn();

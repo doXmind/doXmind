@@ -20,7 +20,9 @@ export type PageRevealRequest = {
   pageId: string;
   /** Distinguishes two clicks on the same line, so the second one still scrolls. */
   token: number;
-} & ({ line: number; column?: number } | { fragment: WikiEmbedFragment });
+} & (
+  { line: number; column?: number; expectedRevision?: string } | { fragment: WikiEmbedFragment }
+);
 
 interface PageSessionState {
   outlineSession: PageOutlineSession | null;
@@ -28,7 +30,7 @@ interface PageSessionState {
   clearOutline: (pageId: string) => void;
 
   revealRequest: PageRevealRequest | null;
-  requestReveal: (pageId: string, line: number, column?: number) => void;
+  requestReveal: (pageId: string, line: number, column?: number, expectedRevision?: string) => void;
   requestFragment: (pageId: string, fragment: WikiEmbedFragment) => void;
   clearReveal: () => void;
 }
@@ -42,9 +44,9 @@ export const usePageSessionStore = create<PageSessionState>()((set) => ({
     set((state) => (state.outlineSession?.pageId === pageId ? { outlineSession: null } : state)),
 
   revealRequest: null,
-  requestReveal: (pageId, line, column) => {
+  requestReveal: (pageId, line, column, expectedRevision) => {
     revealToken += 1;
-    set({ revealRequest: { pageId, line, column, token: revealToken } });
+    set({ revealRequest: { pageId, line, column, expectedRevision, token: revealToken } });
   },
   requestFragment: (pageId, fragment) => {
     set({ revealRequest: { pageId, fragment, token: ++revealToken } });

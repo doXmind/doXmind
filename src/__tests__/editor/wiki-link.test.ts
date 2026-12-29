@@ -44,6 +44,26 @@ function asset(id: string, relPath: string): FileItem {
 }
 
 describe("resolveWikiLinkTarget", () => {
+  it("keeps a workspace-qualified source when pasted beside a namesake", () => {
+    const files = [
+      page("home", "Notes/Report.md"),
+      page("root", "Plan.md"),
+      page("local", "Notes/Plan.md"),
+    ];
+    expect(resolveWikiLinkTarget(files, "home", "/Plan")?.id).toBe("root");
+    expect(resolveWikiLinkTarget(files, "home", "Plan")?.id).toBe("local");
+  });
+
+  it("strips only the final extension when matching the reference index", () => {
+    const files = [
+      page("home", "Notes/Report.md"),
+      page("root", "Plan.md"),
+      page("local", "Notes/Plan.md.md"),
+    ];
+    expect(resolveWikiLinkTarget(files, "home", "Plan")?.id).toBe("root");
+    expect(resolveWikiLinkTarget(files, "home", "Plan.md.md")?.id).toBe("local");
+  });
+
   it("never resolves a Wiki Link to a workspace file", () => {
     // An asset carries no `documentType`, which is also what an unopened Page looks like — so
     // without an explicit guard `[[diagram]]` would resolve to the image and try to open it.

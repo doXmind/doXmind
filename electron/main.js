@@ -16,6 +16,7 @@
 const {
   app,
   BrowserWindow,
+  clipboard,
   ipcMain,
   dialog,
   shell,
@@ -422,6 +423,13 @@ async function dispatch(event, cmd, args) {
   const sender = event.sender;
   const win = BrowserWindow.fromWebContents(sender);
   switch (cmd) {
+    case "clipboard_write_text":
+      if (!event.senderFrame || event.senderFrame !== sender.mainFrame) {
+        throw new Error("clipboard writes require the main frame");
+      }
+      if (typeof args?.text !== "string") throw new TypeError("clipboard text must be a string");
+      clipboard.writeText(args.text);
+      return null;
     case "preferences_update":
       preferences.set(args.name, args.value, sender);
       return null;

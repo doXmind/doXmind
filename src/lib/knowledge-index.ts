@@ -94,6 +94,11 @@ export interface PageReference {
   line: number;
   /** Zero-based UTF-16 offset of the first matching link on the body line. */
   column: number;
+  targetPath: string;
+  /** Re-resolve from the referring Page in case a new sibling shadows this link. */
+  wikiTarget: string | null;
+  /** A Wiki target checked from the writing Page, or null if no safe path resolves. */
+  sourceTarget: string | null;
   excerpt: string;
 }
 
@@ -103,7 +108,8 @@ export async function findPageReferences(
   targetId: string
 ): Promise<PageReference[]> {
   const pages = await readIndexedPages(adapter);
-  if (!pages.some(({ page }) => page.id === targetId)) throw new Error("Page unavailable");
+  const target = pages.find(({ page }) => page.id === targetId);
+  if (!target) throw new Error("Page unavailable");
   const wikiIndex = buildWikiIndex(
     pages,
     (source) => source.page.path,
@@ -116,10 +122,19 @@ export async function findPageReferences(
       .filter((link) => link.status === "resolved" && link.targetId === targetId)
       .sort(compareLinks);
     if (!links.length) continue;
+    // Qualify a root filename too. A bare name can point to a sibling if the user
+    // pastes the quotation into a different directory.
+    const stem = stripMarkdownExtension(source.page.path);
+    const candidate = stem.includes("/") ? stem : "/" + stem;
+    const sourceTarget =
+      !/[\[\]|#^\\\r\n]|%%|==/.test(candidate) &&
+      resolveWikiCandidates(target.page.path, candidate, wikiIndex).page === source
+        ? candidate
+        : null;
     let line = 1;
     let start = 0;
     let lastLine = 0;
-    for (const { range } of links) {
+    for (const { range, kind, targetText } of links) {
       const preceding = source.markdown.slice(start, range.from).split(/\r\n|\r|\n/);
       line += preceding.length - 1;
       start = range.from;
@@ -135,6 +150,9 @@ export async function findPageReferences(
         revision: source.catalogPage.revision,
         line,
         column: prefix.length,
+        targetPath: target.page.path,
+        wikiTarget: kind === "wiki" ? targetText : null,
+        sourceTarget,
         excerpt,
       });
     }

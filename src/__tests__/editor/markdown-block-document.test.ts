@@ -712,13 +712,34 @@ describe("MarkdownBlockDocument", () => {
       beforeId: before.blocks[0].id,
     });
 
-    expect(result.snapshot.markdown).toBe("Gamma\n\nAlpha\n\n# Beta\n\n");
+    expect(result.snapshot.markdown).toBe("Gamma\n\nAlpha\n\n# Beta\n");
     expect(result.snapshot.blocks.map((block) => block.id)).toEqual([
       before.blocks[2].id,
       before.blocks[0].id,
       before.blocks[1].id,
     ]);
   });
+
+  it.each(["", "\r\n", "\r\n \t\r\n\r\n"])(
+    "keeps the Page ending %j when dragging a paragraph below the last one",
+    (ending) => {
+      const source = "# 标题\r\n甲😀\r\n\r\n乙" + ending;
+      const page = MarkdownBlockDocument.fromMarkdown(source);
+      const before = page.getSnapshot();
+      const moved = page.apply({
+        type: "moveBlocks",
+        blockIds: [before.blocks[1].id],
+        beforeId: null,
+      }).snapshot;
+      expect(moved.markdown).toBe("# 标题\r\n乙\r\n\r\n甲😀" + ending);
+      const reopened = MarkdownBlockDocument.fromMarkdown(moved.markdown).getSnapshot();
+      expect(reopened.blocks.map((block) => block.raw)).toEqual(
+        moved.blocks.map((block) => block.raw)
+      );
+      expect(page.undo().markdown).toBe(source);
+      expect(page.redo().markdown).toBe(moved.markdown);
+    }
+  );
 
   it("moves a list parent together with every descendant", () => {
     const markdown = "- parent\n  - child\n    1. grandchild\n- sibling\n";
@@ -1462,6 +1483,37 @@ describe("MarkdownBlockDocument", () => {
     expect(document.undo()).toEqual({ ...before, revision: 2 });
   });
 
+  it("adds only a required paragraph boundary and keeps paste history distinct from later typing", () => {
+    const original = "Before\r\n## 甲\r\n\r\n乙\r\n## After\r\n";
+    const page = MarkdownBlockDocument.fromMarkdown(original);
+    const [, first, second] = page.getSnapshot().blocks;
+    const selection = { anchorId: second.id, focusId: first.id };
+    const result = page.apply({
+      type: "replaceBlocks",
+      blockIds: [first.id, second.id],
+      pasteSelection: selection,
+      markdown: "新一\r\n\r\n新二",
+    });
+    const pasted = "Before\r\n\r\n新一\r\n\r\n新二\r\n## After\r\n";
+    expect(result.snapshot.markdown).toBe(pasted);
+    expect(
+      MarkdownBlockDocument.fromMarkdown(pasted)
+        .getSnapshot()
+        .blocks.map((b) => b.raw)
+    ).toEqual(result.snapshot.blocks.map((b) => b.raw));
+
+    const target = result.selection!.blockId;
+    page.apply({ type: "replaceText", blockId: target, range: { from: 2, to: 2 }, text: "。" });
+    expect(page.undoPasteSelection).toBeNull();
+    expect(page.undo().markdown).toBe(pasted);
+    expect(page.undoPasteSelection).toEqual(selection);
+    expect(page.undo().markdown).toBe(original);
+    expect(page.redoPasteTarget).toBe(target);
+    expect(page.redo().markdown).toBe(pasted);
+    expect(page.redoPasteTarget).toBeUndefined();
+    expect(page.redo().markdown).toBe(pasted.replace("新二", "新二。"));
+  });
+
   it("replaces a selected list parent together with its complete descendant subtree", () => {
     const markdown = "- Parent\r\n  - Child\r\n    1. Grandchild\r\n- Sibling\r\n";
     const document = MarkdownBlockDocument.fromMarkdown(markdown);
@@ -2066,9 +2118,7 @@ describe("moveBlocks re-indents what it moves", () => {
 
   it("leaves a paragraph move's own bytes untouched", () => {
     const result = move("one\n\ntwo\n\nthree\n", "three", "one");
-    // The trailing blank line is `ensureBlockBoundary` normalising the new last Block, unrelated to
-    // re-indenting; what matters is that no indentation was added or removed.
-    expect(result.markdown).toBe("three\n\none\n\ntwo\n\n");
+    expect(result.markdown).toBe("three\n\none\n\ntwo\n");
     expect(result.kinds).toEqual(["paragraph@-", "paragraph@-", "paragraph@-"]);
   });
 });
@@ -2298,9 +2348,7 @@ describe("a drop that would reinterpret the Blocks under it is refused", () => {
       beforeId: before.id,
     });
 
-    // The blank line at EOF is the separate, still-open trailing-separator defect; what this pins
-    // is that a drop whose neighbours all keep their meaning is not refused.
-    expect(result.snapshot.markdown).toBe("- alpha\n\nTail paragraph\n\n- beta\n\n");
+    expect(result.snapshot.markdown).toBe("- alpha\n\nTail paragraph\n\n- beta\n");
     expect(
       MarkdownBlockDocument.fromMarkdown(result.snapshot.markdown)
         .getSnapshot()

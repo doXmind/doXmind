@@ -23,8 +23,10 @@ import {
   type KeyboardEvent,
   memo,
   type ReactNode,
+  type Ref,
   useContext,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -52,6 +54,7 @@ import {
   orderedListDisplayOrdinals,
 } from "@/editor/markdown-block/markdown-block-source";
 import { hasDesktopBridge, invokeDesktop } from "@/lib/native-shell";
+import { writeClipboardText } from "@/lib/clipboard";
 import { MENU_PANEL_CLASS } from "@/components/ui/dropdown-menu";
 import { InlineImageChip } from "@/editor/markdown-block/inline-image-chip";
 import { SlashCommandIcon } from "@/editor/markdown-block/slash-command-icon";
@@ -195,12 +198,13 @@ interface MarkdownBlockRowProps {
    */
   listOrdinal?: number;
   active: boolean;
+  caretReader?: Ref<() => number>;
   autoFocusEditor?: boolean;
   /** The find bar's current match in this Block, if the current match is in this Block. */
   searchHighlight?: { anchor: number; head: number };
   keyboardEntry?: boolean;
   blockSelected?: boolean;
-  blockSelectionFocus?: boolean;
+  selectionFocusIndex?: number;
   dropBefore?: boolean;
   /**
    * Where the caret belongs when this Block takes it, and — when a vertical crossing is what put it
@@ -418,11 +422,12 @@ function MarkdownBlockRowView({
   canMoveUp,
   canMoveDown,
   active,
+  caretReader,
   autoFocusEditor = true,
   searchHighlight,
   keyboardEntry = true,
   blockSelected = false,
-  blockSelectionFocus = false,
+  selectionFocusIndex,
   dropBefore = false,
   selection,
   onActivate,
@@ -526,6 +531,9 @@ function MarkdownBlockRowView({
     anchor: source.length,
     head: source.length,
   });
+  // The inline editor has already mapped the visible DOM caret through Markdown delimiters.
+  // Keep that head available after a dialog has moved the browser selection elsewhere.
+  useImperativeHandle(caretReader, () => () => editorSelectionRef.current.head, []);
   const sourceLengthRef = useRef(source.length);
   sourceLengthRef.current = source.length;
   const pendingClickOffsetRef = useRef<number | null>(null);
@@ -932,9 +940,11 @@ function MarkdownBlockRowView({
     row?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
 
-  useEffect(() => {
-    if (blockSelectionFocus) rowRef.current?.focus();
-  }, [blockSelectionFocus]);
+  // A drag keeps the same selection but leaves focus on the grip. Return keyboard
+  // commands to the selected row at its new position.
+  useLayoutEffect(() => {
+    if (selectionFocusIndex !== undefined) rowRef.current?.focus();
+  }, [selectionFocusIndex]);
 
   /**
    * Sit the gutter on the Block's first line, measured rather than declared.
@@ -1221,14 +1231,21 @@ function MarkdownBlockRowView({
       }
       return;
     }
+    // The anchor can sit at the edge while Shift+Arrow is shrinking a selection.
+    // Only crossing with the moving end should promote it to a whole Block range.
+    const backward =
+      event.currentTarget instanceof HTMLTextAreaElement
+        ? event.currentTarget.selectionDirection === "backward"
+        : editorSelection.head < editorSelection.anchor;
+    const visibleHead = backward ? visibleRange.from : visibleRange.to;
     if (
       onExtendSelectionToBlock &&
       event.shiftKey &&
       !event.metaKey &&
       !event.ctrlKey &&
       !event.altKey &&
-      ((event.key === "ArrowUp" && visibleRange.from === 0) ||
-        (event.key === "ArrowDown" && visibleRange.to === visibleLength))
+      ((event.key === "ArrowUp" && visibleHead === 0) ||
+        (event.key === "ArrowDown" && visibleHead === visibleLength))
     ) {
       // The head has run out of text in this direction, so keep extending into the next Block.
       const direction = event.key === "ArrowUp" ? -1 : 1;
@@ -1551,7 +1568,9 @@ function MarkdownBlockRowView({
       // the attribute at all, or the two writers would fight over it every time a row re-renders.
       aria-describedby={descriptionId}
       aria-current={active ? "true" : undefined}
-      tabIndex={blockSelectionFocus || (!active && block.editable && keyboardEntry) ? 0 : -1}
+      tabIndex={
+        selectionFocusIndex !== undefined || (!active && block.editable && keyboardEntry) ? 0 : -1
+      }
       style={
         {
           marginLeft: `calc(-4rem + ${(block.depth ?? 0) * 1.5}rem)`,
@@ -1680,14 +1699,14 @@ function MarkdownBlockRowView({
             canMoveDown={canMoveDown}
             canTurnInto={block.editable && !sourceOnly}
             draggable
-            buttonTabIndex={active || blockSelectionFocus ? 0 : -1}
+            buttonTabIndex={active || selectionFocusIndex !== undefined ? 0 : -1}
             describedBy={descriptionId}
             onMenuOpenChange={setControlsMenuOpen}
             onAdd={(placement) => onInsertAfter(block.id, placement)}
             onInsertKind={(kind, placement) => onInsertAfter(block.id, placement, kind)}
             onTurnInto={(kind, level) => onSetKind(block.id, kind, level)}
             onCopyMarkdown={() =>
-              onCopyMarkdown ? onCopyMarkdown(block.id) : navigator.clipboard?.writeText(block.raw)
+              onCopyMarkdown ? onCopyMarkdown(block.id) : writeClipboardText(block.raw)
             }
             onDuplicate={() => onDuplicate(block.id)}
             onMoveUp={() => onMove(block.id, -1)}
@@ -2307,6 +2326,9 @@ function wikiLinkRunAt(source: string, caret: number): MarkdownWikiLinkRun | nul
     // A `]` between the caret and the `[[` closes the run, whichever half of `]]` it is.
     if (char === "]") return null;
     if (char !== "[" || source[index - 1] !== "[") continue;
+    // A caret inside an existing label can sit just before the hidden closing
+    // brackets. Completing it again would leave the original brackets behind.
+    if (/^[^\[\]\r\n]*\]\]/.test(source.slice(end))) return null;
     return { start: index - 1, end, query: source.slice(index + 1, end) };
   }
   return null;
@@ -2322,6 +2344,8 @@ function slashRunAt(source: string, caret: number): MarkdownSlashRun | null {
       continue;
     }
     const previous = index > 0 ? source[index - 1] : "";
+    // A workspace-root Wiki path can still be under the caret after completion.
+    if (previous === "[" && source[index - 2] === "[") return null;
     if (previous && !/[\s(（【[「]/.test(previous)) return null;
     return { start: index, end, query: source.slice(index + 1, end) };
   }

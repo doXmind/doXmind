@@ -13,7 +13,10 @@ const { scan, read, navigate } = vi.hoisted(() => ({
   read: vi.fn(),
   navigate: vi.fn(),
 }));
-vi.mock("@/lib/knowledge-index", () => ({ findPageReferences: scan }));
+vi.mock("@/lib/knowledge-index", async (original) => ({
+  ...(await original<typeof import("@/lib/knowledge-index")>()),
+  findPageReferences: scan,
+}));
 vi.mock("@/lib/storage", () => ({ createStorageAdapter: () => ({ read }) }));
 vi.mock("@/lib/editor-navigation", () => ({ navigateToEditorFile: navigate }));
 
@@ -22,11 +25,30 @@ const other = {
   id: "c",
   storageHandle: { mode: "disk", id: "c", relPath: "Notes/Plan.md" },
 } as FileItem;
-const first = { id: "a", path: "A.md", revision: "r1", line: 3, column: 0, excerpt: "[[B]]" };
+const author = { id: "b", storageHandle: { mode: "disk", id: "b", relPath: "B.md" } } as FileItem;
+const first = {
+  id: "a",
+  path: "A.md",
+  revision: "r1",
+  line: 3,
+  column: 0,
+  excerpt: "[[B]]",
+  sourceTarget: "/A",
+  targetPath: "B.md",
+  wikiTarget: "B",
+};
 const several = [
   first,
   { ...first, line: 5, column: 3, excerpt: "方案 [[B]]" },
-  { ...first, id: "c", path: "Notes/Plan.md", line: 8, column: 7, excerpt: "🧭 新方案 [[B]]" },
+  {
+    ...first,
+    id: "c",
+    path: "Notes/Plan.md",
+    sourceTarget: "Notes/Plan",
+    line: 8,
+    column: 7,
+    excerpt: "🧭 新方案 [[B]]",
+  },
 ];
 async function show() {
   const close = vi.fn();
@@ -45,7 +67,11 @@ describe("saved Page references", () => {
     scan.mockResolvedValue([first]);
     read.mockResolvedValue({ revision: "r1" });
     navigate.mockResolvedValue(true);
-    useFileStore.setState({ rootPath: "/notes", currentFileId: "b", files: [source, other] });
+    useFileStore.setState({
+      rootPath: "/notes",
+      currentFileId: "b",
+      files: [source, other, author],
+    });
     usePageSessionStore.setState({ revealRequest: null });
   });
   it("shows the dialog and backdrop at full opacity on the first commit", () => {
@@ -117,6 +143,144 @@ describe("saved Page references", () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith("a");
   });
 
+  it("copies the full current line, including whitespace and links, then returns to the original caret", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    const original =
+      "  **" + "原文".repeat(80) + "** [[B]] [附件](./A.md) " + "余".repeat(150) + "  ";
+    scan.mockResolvedValue([{ ...first, column: original.indexOf("[[B]]") }]);
+    read.mockResolvedValue({
+      revision: "r1",
+      markdown: "# 标题\r\n\r\n" + original + "\r\n下一行",
+    });
+    const editor = document.createElement("textarea");
+    editor.value = "继续写作";
+    document.body.append(editor);
+    editor.focus();
+    editor.setSelectionRange(2, 2);
+    try {
+      const close = await show();
+      await user.click(screen.getByRole("button", { name: "Copy with source" }));
+      expect(await screen.findByText("Copied with source")).toBeInTheDocument();
+      expect(write).toHaveBeenCalledExactlyOnceWith(original + "\n\n[[/A]]");
+      expect(read).toHaveBeenCalledExactlyOnceWith(source.storageHandle);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      await user.keyboard("{Escape}");
+      expect(editor).toHaveFocus();
+      expect(editor.value).toBe("继续写作");
+      expect(editor.selectionStart).toBe(2);
+    } finally {
+      editor.remove();
+    }
+  });
+
+  it("copies the selected reference on Mod+Enter and leaves Enter for navigation", async () => {
+    userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    const line = "🧭 新方案 [[B]]";
+    scan.mockResolvedValue(several);
+    read.mockResolvedValue({ revision: "r1", markdown: "\r".repeat(7) + line });
+    const close = await show();
+    const filter = screen.getByRole("combobox");
+    fireEvent.change(filter, { target: { value: "方案" } });
+    fireEvent.keyDown(filter, { key: "ArrowDown" });
+    fireEvent.keyDown(filter, { key: "Enter", metaKey: true, isComposing: true });
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.keyDown(filter, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith(line + "\n\n[[Notes/Plan]]"));
+    expect(close).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledExactlyOnceWith(other.storageHandle);
+    expect(filter).toHaveFocus();
+    expect(navigate).not.toHaveBeenCalled();
+    fireEvent.keyDown(filter, { key: "Enter" });
+    await waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith("c"));
+    expect(scan).toHaveBeenCalledOnce();
+  });
+
+  it.each(["{Enter}", "{Meta>}{Enter}{/Meta}"])(
+    "rejects %s if a new sibling now shadows the referenced Page",
+    async (keys) => {
+      const user = userEvent.setup();
+      const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+      scan.mockResolvedValue([
+        { ...first, id: "c", path: "Notes/Plan.md", sourceTarget: "Notes/Plan" },
+      ]);
+      read.mockResolvedValue({ revision: "r1", markdown: "\n\n[[B]]" });
+      const close = await show();
+      const sibling = { id: "s", storageHandle: { relPath: "Notes/B.md" } } as FileItem;
+      useFileStore.setState({ files: [source, other, author, sibling] });
+      await user.keyboard(keys);
+      expect(await screen.findByRole("alert")).toHaveTextContent(/Reopen View references/);
+      expect(write).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+    }
+  );
+
+  it("copies only the line if a new same-stem Page makes the return link ambiguous", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    read.mockResolvedValue({ revision: "r1", markdown: "\n\n[[B]]" });
+    await show();
+    const alias = { id: "x", storageHandle: { relPath: "A.markdown" } } as FileItem;
+    useFileStore.setState({ files: [source, author, alias] });
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(await screen.findByText(/Copied the line only/)).toBeInTheDocument();
+    expect(write).toHaveBeenCalledExactlyOnceWith("[[B]]");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("omits a target that Markdown renders as formatting and restores the rich text selection", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    const path = "**A**.md";
+    scan.mockResolvedValue([{ ...first, path, sourceTarget: "**A**" }]);
+    useFileStore.setState({
+      files: [author, { ...source, storageHandle: { ...source.storageHandle!, relPath: path } }],
+    });
+    read.mockResolvedValue({ revision: "r1", markdown: "\n\n[[B]]" });
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    editor.textContent = "继续写作";
+    document.body.append(editor);
+    editor.focus();
+    const text = editor.firstChild!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 3, text, 1);
+    try {
+      await show();
+      selection.removeAllRanges();
+      await user.keyboard("{Meta>}{Enter}{/Meta}");
+      expect(await screen.findByText(/Copied the line only/)).toBeInTheDocument();
+      expect(write).toHaveBeenCalledExactlyOnceWith("[[B]]");
+      await user.keyboard("{Escape}");
+      expect(editor).toHaveFocus();
+      expect([selection.anchorOffset, selection.focusOffset]).toEqual([3, 1]);
+    } finally {
+      editor.remove();
+    }
+  });
+
+  it.each(["stale", "clipboard"])(
+    "reports a %s error without navigating or changing Pages",
+    async (reason) => {
+      const user = userEvent.setup();
+      const write = vi
+        .spyOn(navigator.clipboard, "writeText")
+        .mockRejectedValue(new Error("denied"));
+      read.mockResolvedValue({ revision: reason === "stale" ? "r2" : "r1", markdown: "\n\n[[B]]" });
+      const close = await show();
+      await user.keyboard("{Meta>}{Enter}{/Meta}");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        reason === "stale" ? /Reopen View references/ : /Could not copy/
+      );
+      expect(write).toHaveBeenCalledTimes(reason === "stale" ? 0 : 1);
+      expect(close).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+    }
+  );
+
   it("filters local paths and excerpts, then reveals the selected link by keyboard", async () => {
     scan.mockResolvedValue(several);
     const close = await show();
@@ -146,6 +310,7 @@ describe("saved Page references", () => {
       pageId: "c",
       line: 8,
       column: 7,
+      expectedRevision: "r1",
     });
   });
 
@@ -207,7 +372,9 @@ describe("saved Page references", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("drops a pending read when the user dismisses the dialog", async () => {
+  it.each([false, true])("drops a pending read after dismissal (copy = %s)", async (metaKey) => {
+    userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     scan.mockResolvedValue(several);
     let finish!: (value: { revision: string }) => void;
     read.mockReturnValue(
@@ -217,13 +384,14 @@ describe("saved Page references", () => {
     );
     const close = await show();
     const filter = screen.getByRole("combobox");
-    fireEvent.keyDown(filter, { key: "Enter" });
-    fireEvent.keyDown(filter, { key: "Enter", repeat: true });
+    fireEvent.keyDown(filter, { key: "Enter", metaKey });
+    fireEvent.keyDown(filter, { key: "Enter", metaKey, repeat: true });
     expect(read).toHaveBeenCalledOnce();
     fireEvent.keyDown(filter, { key: "Escape" });
     expect(close).toHaveBeenCalledOnce();
     cleanup();
     await act(async () => finish({ revision: "r1" }));
+    expect(write).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
     expect(usePageSessionStore.getState().revealRequest).toBeNull();
   });

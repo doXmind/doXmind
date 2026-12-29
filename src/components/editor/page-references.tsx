@@ -11,11 +11,16 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useTranslations } from "next-intl";
-import { Search } from "lucide-react";
+import { Check, Copy, Search } from "lucide-react";
+import { Lexer } from "marked";
 import { Modal, ModalHeader } from "@/components/ui/modal";
+import { resolveWikiLinkTarget } from "@/editor/markdown-block/wiki-link";
+import { writeClipboardText } from "@/lib/clipboard";
 import { findPageReferences, type PageReference } from "@/lib/knowledge-index";
 import { navigateToEditorFile } from "@/lib/editor-navigation";
+import { captureKeyboardFocus } from "@/lib/keyboard-focus";
 import { createStorageAdapter } from "@/lib/storage";
+import { isMacPlatform } from "@/lib/utils";
 import { useFileStore } from "@/stores/file-store";
 import { usePageSessionStore } from "@/stores/page-session-store";
 
@@ -30,18 +35,20 @@ export function PageReferences({
 }) {
   const t = useTranslations("editor");
   const sidebar = useTranslations("sidebar");
-  const opener = useRef<HTMLElement | null>(null);
+  const restoreFocus = useRef<(() => void) | null>(null);
   const composing = useRef(false);
   const listId = useId();
   const [results, setResults] = useState<PageReference[] | "failed" | null>(null);
-  const [status, setStatus] = useState<"checking" | "stale" | null>(null);
+  const [status, setStatus] = useState<
+    "checking" | "stale" | "copied" | "lineOnly" | "copyFailed" | null
+  >(null);
   const [filter, setFilter] = useState<string | null>(null);
   const [active, setActive] = useState(0);
 
   // Capture focus after the command palette hands it back, before the modal focuses its header.
   const focusFilter = useCallback((field: HTMLInputElement | null) => {
     if (!field || field === document.activeElement) return;
-    if (document.activeElement instanceof HTMLElement) opener.current = document.activeElement;
+    restoreFocus.current = captureKeyboardFocus();
     field.focus({ preventScroll: true });
   }, []);
 
@@ -71,6 +78,7 @@ export function PageReferences({
     );
   }, [results, filter]);
   const checking = status === "checking";
+  const selected = matches[active];
   const activeId = matches[active] ? listId + "-" + active : undefined;
   useLayoutEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
@@ -78,11 +86,15 @@ export function PageReferences({
 
   const dismiss = useCallback(() => {
     onClose();
-    opener.current?.focus({ preventScroll: true });
+    restoreFocus.current?.();
   }, [onClose]);
 
-  const openReference = async (row: PageReference, control: HTMLElement) => {
-    if (checking) return;
+  const activateReference = async (
+    row: PageReference,
+    control: HTMLElement,
+    action: "open" | "copy" = "open"
+  ) => {
+    if (checking || composing.current) return;
     const { id, path, revision, line, column } = row;
     // Re-read only this source. The modal can outlive a rename or an external edit.
     setStatus("checking");
@@ -99,18 +111,48 @@ export function PageReferences({
       state.rootPath !== root ||
       state.currentFileId !== pageId ||
       state.getFile(id)?.storageHandle?.relPath !== path ||
+      state.getFile(pageId)?.storageHandle?.relPath !== row.targetPath ||
       !latest ||
-      latest.revision !== revision
+      latest.revision !== revision ||
+      (row.wikiTarget && resolveWikiLinkTarget(state.files, id, row.wikiTarget)?.id !== pageId)
     ) {
       setStatus("stale");
       return;
     }
+    if (action === "copy") {
+      // The display excerpt is clipped and trimmed. Preserve the actual Markdown line, including
+      // indentation, trailing spaces and any relative links authored inside it.
+      const original = latest.markdown.split(/\r\n?|\n/, line)[line - 1];
+      if (original?.[column] !== "[") {
+        setStatus("stale");
+        return;
+      }
+      const target = row.sourceTarget;
+      const link = "[[" + target + "]]";
+      // The workspace can change after the scan. Verify both the live resolver and the preview
+      // grammar: e.g. a file name containing emphasis markers can split a link into several tokens.
+      const destination = target ? resolveWikiLinkTarget(state.files, pageId, target) : null;
+      const tokens = Lexer.lexInline(link);
+      const linked =
+        destination?.id === id &&
+        destination.storageHandle?.relPath === path &&
+        tokens.length === 1 &&
+        tokens[0].type === "text" &&
+        tokens[0].text === link;
+      try {
+        await writeClipboardText(linked ? original + "\n\n" + link : original);
+        setStatus(linked ? "copied" : "lineOnly");
+      } catch {
+        setStatus("copyFailed");
+      }
+      return;
+    }
     onClose();
     if (await navigateToEditorFile(id))
-      usePageSessionStore.getState().requestReveal(id, line, column);
+      usePageSessionStore.getState().requestReveal(id, line, column, latest.revision ?? undefined);
   };
 
-  const handleKey = (event: KeyboardEvent<HTMLInputElement>) => {
+  const handleKey = (event: KeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
     if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
       event.stopPropagation();
       return;
@@ -118,7 +160,7 @@ export function PageReferences({
     // Only the dialog's own dismissal and focus trap should receive keys from the filter.
     if (event.key === "Escape" || (event.key === "Tab" && !event.metaKey && !event.ctrlKey)) return;
     event.stopPropagation();
-    if (checking || !matches.length) return;
+    if (checking || !selected) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
@@ -126,7 +168,12 @@ export function PageReferences({
       setActive((index) => (index + step + matches.length) % matches.length);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      void openReference(matches[active], event.currentTarget);
+      if (!event.repeat)
+        void activateReference(
+          selected,
+          event.currentTarget,
+          event.metaKey || event.ctrlKey ? "copy" : "open"
+        );
     }
   };
 
@@ -147,10 +194,41 @@ export function PageReferences({
       animateOnMount={false}
       className="flex max-h-[90vh] max-w-xl flex-col overflow-auto"
     >
-      <ModalHeader onClose={dismiss}>{t("referenceTitle")}</ModalHeader>
-      {status === "stale" && (
+      <ModalHeader onClose={dismiss}>
+        <span className={selected ? "block pr-44" : undefined}>{t("referenceTitle")}</span>
+      </ModalHeader>
+      {selected && (
+        <button
+          type="button"
+          className="absolute right-16 top-6 flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={t("referenceCopy")}
+          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-disabled={checking}
+          title={t("referenceCopyHint")}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => void activateReference(selected, event.currentTarget, "copy")}
+        >
+          {status === "copied" ? (
+            <Check aria-hidden className="h-3.5 w-3.5" />
+          ) : (
+            <Copy aria-hidden className="h-3.5 w-3.5" />
+          )}
+          <span aria-live="polite">
+            {t(status === "copied" ? "referenceCopied" : "referenceCopy")}
+          </span>
+          <kbd aria-hidden className="font-sans text-muted-foreground">
+            {isMacPlatform() ? "⌘↵" : "Ctrl+↵"}
+          </kbd>
+        </button>
+      )}
+      {status === "lineOnly" && (
+        <p role="status" className="mb-2 text-sm text-muted-foreground">
+          {t("referenceLineOnly")}
+        </p>
+      )}
+      {(status === "stale" || status === "copyFailed") && (
         <p role="alert" className="mb-2 text-sm text-destructive">
-          {t("referenceStale")}
+          {t(status === "stale" ? "referenceStale" : "referenceCopyFailed")}
         </p>
       )}
       {Array.isArray(results) && results.length === 1 && filter === null ? (
@@ -158,7 +236,8 @@ export function PageReferences({
           autoFocus
           type="button"
           aria-disabled={checking}
-          onClick={(event) => void openReference(results[0], event.currentTarget)}
+          onKeyDown={handleKey}
+          onClick={(event) => void activateReference(results[0], event.currentTarget)}
           className="block w-full rounded-md px-3 py-3 text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {summary(results[0])}
@@ -232,7 +311,7 @@ export function PageReferences({
                 onClick={(event) => {
                   if (checking) return;
                   setActive(index);
-                  void openReference(row, event.currentTarget);
+                  void activateReference(row, event.currentTarget);
                 }}
                 className="cursor-pointer rounded-md px-3 py-2 hover:bg-muted aria-selected:bg-accent aria-selected:ring-1 aria-selected:ring-inset aria-selected:ring-ring/60"
               >

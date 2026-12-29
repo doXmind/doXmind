@@ -1,4 +1,4 @@
-/** Only the folder picker is stubbed. Use disposable Pages and an isolated profile. */
+/** Use disposable Pages, an isolated profile and an in-memory clipboard. */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -14,7 +14,11 @@ const mod = process.platform === "darwin" ? "Meta+" : "Control+";
 const a = "中文🙂继续写发布说明";
 const b = "下周讨论范围与时间";
 const prefix = "周三🙂复盘依据 ";
+const original = "# 标题\r\n甲😀\r\n\r\n乙\r\n \t\r\n保留\r\n";
 const files = {
+  "Reorder.md": "# Order\r\n前段\r\n\r\n末段",
+  "Rich.md": "# Rich\r\n\r\n第一行\r\n前面 **中文🙂继续**，回到这里\r\n",
+  "Replace.md": original,
   "Decision.md": "# Decision\n\n" + a + "\n",
   "Agenda.md": "# Agenda\n\n" + b + "\n",
   "Context.md": "# Context\n\nSee [[Decision]] today.\n",
@@ -188,6 +192,23 @@ try {
   await key("ArrowDown");
   await expect(selected).toContainText(prefix.trim());
   await shot("references");
+  // Exercise the real preload and main-process checks. Intercept only the final
+  // OS call so that running the suite never overwrites a person's clipboard.
+  const intercepted = await app.evaluate(({ clipboard }) => {
+    globalThis.copies = [];
+    const capture = (text) => globalThis.copies.push(text);
+    clipboard.writeText = capture;
+    return clipboard.writeText === capture;
+  });
+  assert(intercepted);
+  const copies = () => app.evaluate(() => globalThis.copies);
+  await key(mod + "Enter");
+  await expect(page.getByText("Copied with source", { exact: true })).toBeVisible();
+  const copied = prefix + "[[Decision]]，保留这里。\n\n[[/Review]]";
+  assert.deepEqual(await copies(), [copied]);
+  await expect(filter).toBeFocused();
+  await shot("copied");
+  console.log("PASS Copy the source line and a verified return link without leaving the filter");
   await key("Enter");
   const block = editor.getByRole("textbox", { name: "Markdown block" });
   await expect(block).toBeFocused();
@@ -209,6 +230,126 @@ try {
   assert.equal(timings.references.length, 2);
   await fs.writeFile(path.join(evidence, "timings.json"), JSON.stringify(timings));
   console.log("Keyboard to focus (ms)", JSON.stringify(timings));
+  await key("F11");
+  await sidebar.getByText("Rich", { exact: true }).click();
+  await editor.getByText("中文🙂继续", { exact: true }).click();
+  const rich = editor.locator("[data-native-semantic-editor]");
+  await rich.locator("strong").evaluate((el) => window.getSelection().collapse(el.firstChild, 4));
+  const checkRich = async () => {
+    await expect(rich).toBeFocused();
+    await expect
+      .poll(() =>
+        rich.evaluate((el) => {
+          const s = window.getSelection();
+          return [s.isCollapsed, el.contains(s.focusNode), s.focusNode?.textContent, s.focusOffset];
+        })
+      )
+      .toEqual([true, true, "中文🙂继续", 4]);
+  };
+  for (const [chord, target] of [
+    ["o", switcher],
+    ["p", search],
+    ["Shift+l", filter],
+  ]) {
+    await key(mod + chord);
+    await expect(target).toBeFocused();
+    await key("Escape");
+    await checkRich();
+  }
+  await key(mod + "o");
+  await expect(selected).toContainText("Review");
+  await key("Enter");
+  await expect(block).toContainText(prefix.trim());
+  await key(mod + "o");
+  await expect(selected).toContainText("Rich");
+  await expect(selected).toContainText("Line 4");
+  await key("Enter");
+  await checkRich();
+  console.log("PASS Resume inside bold text after emoji, three dialogs and a round trip");
+
+  const chosen = editor.locator('[data-block-selected="true"]');
+  const paste = async (text) => {
+    const handled = await page.evaluate((text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      return !document.activeElement.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    }, text);
+    assert(handled);
+  };
+  const save = async (expected) => {
+    await key(mod + "s");
+    await expect.poll(() => fs.readFile(path.join(dir, "Replace.md"), "utf8")).toBe(expected);
+  };
+  await edit("Replace", "甲😀", 3);
+  await key("Shift+ArrowDown");
+  await expect(chosen).toHaveCount(2);
+  await expect(chosen.last()).toBeFocused();
+  await shot("selection");
+  await page.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect.poll(copies).toEqual([copied, "甲😀\r\n\r\n乙\r\n \t\r\n"]);
+  const replace = (text) => original.replace("甲😀\r\n\r\n乙", text.replaceAll("\n", "\r\n"));
+  const longer = "一\n\n二\n\n三\n\n四😀";
+  await paste(longer);
+  await caret("四😀", 3);
+  await save(replace(longer));
+  await key(mod + "z");
+  await expect(chosen).toHaveCount(2);
+  await expect(chosen.last()).toBeFocused();
+  await save(original);
+  await key(mod + "Shift+z");
+  await caret("四😀", 3);
+  await save(replace(longer));
+  await key(mod + "z");
+  await expect(chosen).toHaveCount(2);
+  await save(original);
+  console.log("PASS Replace two Blocks with four, undo the selection and redo with CRLF intact");
+  await paste("新一\n\n**粗体**尾巴");
+  await expect(rich).toBeFocused();
+  await key(mod + "z");
+  await expect(chosen).toHaveCount(2);
+  await key(mod + "Shift+z");
+  await expect(rich).toBeFocused();
+  await page.keyboard.insertText("续");
+  await expect(rich).toHaveText("粗体尾巴续");
+  await save(replace("新一\n\n**粗体**尾巴续"));
+  await key(mod + "z");
+  await expect(rich).toHaveText("粗体尾巴");
+  await key(mod + "z");
+  await expect(chosen).toHaveCount(2);
+  await save(original);
+  console.log("PASS Continue typing at the end of a formatted replacement after redo");
+  await paste(copied);
+  files["Replace.md"] = replace(copied);
+  await save(files["Replace.md"]);
+  await expect(rich).toBeFocused();
+  await expect(rich).toContainText("Review");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await key(mod + "Enter");
+  await expect(editor).toContainText("周一复盘");
+  await expect(editor.locator('[data-block-kind="heading"]').first()).toContainText("Review");
+  console.log("PASS Paste the copied evidence and follow its return link");
+  await sidebar.getByText("Reorder", { exact: true }).click();
+  const row = editor.locator("[data-native-block-row]").filter({ hasText: "前段" });
+  await row.hover();
+  const grip = row.getByRole("button", { name: "Block actions", exact: true });
+  await grip.dragTo(editor.locator("[data-native-block-drop-end]"), {
+    steps: 20,
+    targetPosition: { x: 100, y: 12 },
+  });
+  await expect(row).toBeFocused();
+  await key(mod + "s");
+  const readOrder = () => fs.readFile(path.join(dir, "Reorder.md"), "utf8");
+  await expect.poll(readOrder).toBe("# Order\r\n末段\r\n\r\n前段");
+  await key(mod + "z");
+  await key(mod + "s");
+  await expect.poll(readOrder).toBe(files["Reorder.md"]);
+  console.log("PASS Drag a paragraph to the end and undo without adding a final newline");
   const child = app.process();
   await app.close();
   app = null;
@@ -217,7 +358,7 @@ try {
   assert.deepEqual((await fs.readdir(dir)).sort(), Object.keys(files).sort());
   for (const [name, body] of Object.entries(files))
     assert.equal(await fs.readFile(path.join(dir, name), "utf8"), body);
-  console.log("PASS No Page changed or sidecar created, no renderer errors");
+  console.log("PASS Only the intended Page changed, no new files or renderer errors");
 } catch (error) {
   if (page && !page.isClosed())
     await page
