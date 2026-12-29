@@ -34,6 +34,7 @@ describe("onShellCloseRequested", () => {
     const bridge = installBridge();
     const flush = vi.fn(async () => true);
     const unlisten = await onShellCloseRequested(flush);
+    expect(bridge.invoke).toHaveBeenCalledWith("shell_close_ready", {});
 
     bridge.requestClose();
     await vi.waitFor(() => expect(bridge.invoke).toHaveBeenCalledWith("shell_close_window", {}));
@@ -62,14 +63,32 @@ describe("onShellCloseRequested", () => {
     await vi.waitFor(() => expect(bridge.invoke).toHaveBeenCalledWith("shell_cancel_close", {}));
   });
 
-  it("keeps the window open when saving times out", async () => {
+  it("reports a slow save, ignores late completion and allows an explicit retry", async () => {
     vi.useFakeTimers();
     const bridge = installBridge();
-    await onShellCloseRequested(() => new Promise<boolean>(() => {}));
+    const slow = vi.fn();
+    let finish!: (saved: boolean) => void;
+    const flush = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finish = resolve;
+          })
+      )
+      .mockResolvedValue(true);
+    await onShellCloseRequested(flush, 1500, slow);
     bridge.requestClose();
     await vi.advanceTimersByTimeAsync(1600);
 
+    expect(slow).toHaveBeenCalledOnce();
     expect(bridge.invoke).toHaveBeenCalledWith("shell_cancel_close", {});
+    finish(true);
+    await vi.advanceTimersByTimeAsync(0);
     expect(bridge.invoke).not.toHaveBeenCalledWith("shell_close_window", {});
+    bridge.requestClose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.invoke).toHaveBeenCalledWith("shell_close_window", {});
+    expect(slow).toHaveBeenCalledOnce();
   });
 });

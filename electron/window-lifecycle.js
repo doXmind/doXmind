@@ -23,6 +23,10 @@ function createWindowLifecycle({ deliver, getAllWindows, quit }) {
   }
 
   function attachCloseToSave(win) {
+    // A new main document replaces its listener. In-page history changes do not.
+    win.webContents.on("did-navigate", () => {
+      win._doxmindCloseReady = false;
+    });
     const markRendererGone = () => {
       win._doxmindRendererGone = true;
       if (win._doxmindClosing) return;
@@ -40,8 +44,20 @@ function createWindowLifecycle({ deliver, getAllWindows, quit }) {
       event.preventDefault();
       if (win._doxmindClosePending) return;
       win._doxmindClosePending = true;
-      deliver("shell://close-requested", null, new Set([win.webContents.id]));
+      if (win._doxmindCloseReady) sendCloseRequest(win);
     });
+  }
+
+  function sendCloseRequest(win) {
+    deliver("shell://close-requested", null, new Set([win.webContents.id]));
+  }
+
+  // Quit can arrive before preload or React mounts. Never infer that an
+  // unresponsive editor is clean, and never send the same request twice.
+  function closeListenerReady(win) {
+    if (win.isDestroyed() || win._doxmindClosing || win._doxmindCloseReady) return;
+    win._doxmindCloseReady = true;
+    if (win._doxmindClosePending) sendCloseRequest(win);
   }
 
   function closeWindowNow(win) {
@@ -72,6 +88,7 @@ function createWindowLifecycle({ deliver, getAllWindows, quit }) {
 
   return {
     attachCloseToSave,
+    closeListenerReady,
     cancelClose,
     closeWindowNow,
     requestQuit,

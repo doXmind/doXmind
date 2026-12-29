@@ -32,6 +32,8 @@ import {
   type MarkdownImageServices,
   type MarkdownTransclusionServices,
 } from "@/editor/markdown-block/markdown-block-runtime";
+import * as nativeShell from "@/lib/native-shell";
+import { useRecentPages } from "@/stores/recent-pages";
 import { eventBus } from "@/lib/events";
 import type { KnowledgeSourceIndex } from "@/lib/knowledge-index";
 import { useEditorRefStore } from "@/stores/editor-ref-store";
@@ -301,6 +303,111 @@ describe("MarkdownBlockRuntime", () => {
     });
 
     expect(screen.getByLabelText("Markdown block")).toHaveValue("hidden needle");
+  });
+
+  describe("recent caret", () => {
+    const page: FileItem = {
+      ...file,
+      content: "# Intro\r\n\r\nFirst line\r\n中文😀继续\r\n",
+      storageHandle: { mode: "disk", id: file.id, kind: "document", relPath: "中文.md" },
+    };
+    const position = { root: "/work", path: "中文.md", line: 4, column: 4 };
+
+    beforeEach(() => {
+      const { rootPath, openTarget } = useFileStore.getState();
+      useFileStore.setState({ rootPath: "/work", openTarget: "folder" });
+      useRecentPages.getState().clear();
+      return () => {
+        useFileStore.setState({ rootPath, openTarget });
+        useRecentPages.getState().clear();
+      };
+    });
+
+    it("remembers the UTF-16 source column after blur and restores only the caret", () => {
+      const { unmount } = render(<MarkdownBlockRuntime file={page} />);
+      fireEvent.click(screen.getByText(/First line/));
+      const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      const offset = "First line\n中文😀".length;
+      field.setSelectionRange(offset, offset + 2, "backward");
+      fireEvent.blur(field);
+      expect(useRecentPages.getState().pages).toEqual([position]);
+      fireEvent.pointerDown(document.body);
+      unmount();
+      expect(useRecentPages.getState().pages).toEqual([position]);
+
+      const [recent] = useRecentPages.getState().pages;
+      usePageSessionStore.getState().requestReveal(page.id, recent.line, recent.column);
+      render(<MarkdownBlockRuntime file={page} />);
+      const restored = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      expect(restored).toHaveFocus();
+      expect([restored.selectionStart, restored.selectionEnd]).toEqual([offset, offset]);
+      expect(updateFile).not.toHaveBeenCalled();
+    });
+
+    it("does not recreate a cleared location on blur, page hide or close", () => {
+      const { unmount } = render(<MarkdownBlockRuntime file={page} />);
+      fireEvent.click(screen.getByText(/First line/));
+      const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      expect(useRecentPages.getState().pages).toHaveLength(1);
+      useRecentPages.getState().clear();
+      fireEvent.blur(field);
+      window.dispatchEvent(new Event("pagehide"));
+      fireEvent.pointerDown(document.body);
+      unmount();
+      expect(useRecentPages.getState().pages).toEqual([]);
+    });
+
+    it("keeps the outgoing caret with its own Page on a switch without a blur event", () => {
+      const { rerender } = render(<MarkdownBlockRuntime file={page} />);
+      fireEvent.click(screen.getByText(/First line/));
+      const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      const offset = "First line\n中文😀".length;
+      field.setSelectionRange(offset, offset);
+      const other: FileItem = {
+        ...file,
+        id: "other",
+        storageHandle: { mode: "disk", id: "other", kind: "document", relPath: "other.md" },
+      };
+      rerender(<MarkdownBlockRuntime file={other} />);
+      expect(useRecentPages.getState().pages).toEqual([
+        { root: "/work", path: "other.md", line: 1 },
+        position,
+      ]);
+    });
+
+    it("records a moved caret on window close without writing recent history per keystroke", () => {
+      const stop = vi.fn();
+      const listen = vi.spyOn(nativeShell, "listenDesktop").mockReturnValue(stop);
+      try {
+        const { unmount } = render(<MarkdownBlockRuntime file={{ ...page, content: "Hello\n" }} />);
+        fireEvent.click(screen.getByText("Hello"));
+        const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+        const before = useRecentPages.getState().pages;
+        for (const value of ["你", "你好", "你好😀继续"]) {
+          fireEvent.change(field, { target: { value } });
+        }
+        field.setSelectionRange(4, 4);
+        expect(useRecentPages.getState().pages).toBe(before);
+        const close = listen.mock.calls.find(([name]) => name === "shell://close-requested");
+        close?.[1]({ event: "shell://close-requested", payload: null });
+        expect(useRecentPages.getState().pages).toEqual([{ ...position, line: 1 }]);
+        unmount();
+        expect(stop).toHaveBeenCalled();
+      } finally {
+        listen.mockRestore();
+      }
+    });
+
+    it("maps Markdown prefixes and clamps an outdated column after the file shrinks", () => {
+      render(<MarkdownBlockRuntime file={{ ...page, content: "## 中文😀继续\n" }} />);
+      act(() => usePageSessionStore.getState().requestReveal(page.id, 1, 7));
+      const field = screen.getByLabelText("Markdown block") as HTMLTextAreaElement;
+      expect(field.selectionStart).toBe(4);
+      act(() => usePageSessionStore.getState().requestReveal(page.id, 1, 100));
+      expect(field.selectionStart).toBe(field.value.length);
+      act(() => usePageSessionStore.getState().requestReveal(page.id, 1));
+      expect(field.selectionStart).toBe(0);
+    });
   });
 
   it("puts the caret in the Block a search hit's line falls inside", async () => {

@@ -48,7 +48,8 @@ const schemas = {
       v.every(
         (r) =>
           object(r) &&
-          Object.keys(r).length === 3 &&
+          (Object.keys(r).length === 3 ||
+            (Object.keys(r).length === 4 && Number.isSafeInteger(r.column) && r.column >= 0)) &&
           text(r.root) &&
           text(r.path) &&
           Number.isSafeInteger(r.line) &&
@@ -81,7 +82,9 @@ function mergeHistory(current, before, next) {
     !additions.length &&
     next.length &&
     next.length === before.length &&
-    (!same(next[0], before[0]) || next[0].line !== before[0].line)
+    (!same(next[0], before[0]) ||
+      next[0].line !== before[0].line ||
+      next[0].column !== before[0].column)
   ) {
     additions.push(next[0]);
   }

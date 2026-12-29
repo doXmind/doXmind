@@ -129,6 +129,12 @@ Run it after `node scripts/build-frontend.mjs` for the local Electron runtime,
 or set `DOXMIND_TEST_APP` to the absolute path of the packaged executable.
 It redirects the native folder and draft pickers, then checks the disk contents
 after cancel, save, discard, relaunch, link repair and conflict recovery.
+It also drives Chromium composition events in a long Chinese Page, quits with a pending
+edit, verifies the saved file byte for byte, then reopens it and checks the caret
+after an emoji in a multiline paragraph. Exercise the operating system's candidate
+picker separately on release hardware.
+The packaged GUI suite requests a close during native window creation and checks
+that the request reaches the editor once its save listener is ready.
 Screenshots go to `test-results/continuity/`.
 
 ## Native OS Boundary

@@ -75,6 +75,7 @@
     "referenceTitle": "Links from saved Pages",
     "saved": "Saved",
     "saving": "Saving...",
+    "closeSaveTimeout": "The save is taking longer than expected. This window stayed open. Check the save status, then close it again.",
     "unsavedChanges": "Unsaved changes",
     "hideFiles": "Hide Files",
     "showFiles": "Show Files",
@@ -180,6 +181,7 @@
     "showLinkDetails": "Show details",
     "hideLinkDetails": "Hide details",
     "applyRelocation": "Apply changes",
+    "linkBodyLine": "Body line {line}",
     "skipReason": {
       "ambiguous": "Multiple matches",
       "cannot-preserve-target": "The same target cannot be preserved",

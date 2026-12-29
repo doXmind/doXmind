@@ -75,6 +75,7 @@
     "referenceTitle": "来自已保存页面的引用",
     "saved": "已保存",
     "saving": "保存中...",
+    "closeSaveTimeout": "保存用时较长，窗口已保持打开。请确认保存状态后再关闭。",
     "unsavedChanges": "未保存的更改",
     "hideFiles": "隐藏文件",
     "showFiles": "显示文件",
@@ -180,6 +181,7 @@
     "showLinkDetails": "查看详情",
     "hideLinkDetails": "收起详情",
     "applyRelocation": "应用更改",
+    "linkBodyLine": "正文第 {line} 行",
     "skipReason": {
       "ambiguous": "存在多个匹配项",
       "cannot-preserve-target": "无法保留原链接目标",

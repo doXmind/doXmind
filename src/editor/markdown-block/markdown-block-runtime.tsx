@@ -82,6 +82,7 @@ import { navigateToEditorFile, navigateToWorkspacePage } from "@/lib/editor-navi
 import { eventBus } from "@/lib/events";
 import { buildKnowledgeSourceCatalog, type KnowledgeSourceCatalog } from "@/lib/knowledge-index";
 import { pickNativeSaveLocation } from "@/lib/native-dialog";
+import { listenDesktop } from "@/lib/native-shell";
 import {
   createStorageAdapter,
   type WorkspaceAssetImportInput,
@@ -1221,27 +1222,57 @@ export function MarkdownBlockRuntime({
     [debouncedSave]
   );
 
-  // Record a body line when the user changes Blocks, never the Page text or each keystroke.
+  // Only opening a Page can add it to history. Blur and unmount after Clear Recents
+  // may still fire for a mounted field, but must not recreate the removed location.
+  const recentPath = isActivePane && !isTransient ? file.storageHandle?.relPath : undefined;
+  useEffect(() => {
+    if (rootPath && recentPath && useFileStore.getState().openTarget === "folder") {
+      useRecentPages.getState().remember(rootPath, recentPath);
+    }
+  }, [file.id, recentPath, rootPath]);
+
+  // Capture the outgoing document and field together. A sidebar press can detach the field
+  // before blur fires, and the next Page may reuse the same Block id.
   const previousPage = useRef(file.id);
   useEffect(() => {
     const changedPage = previousPage.current !== file.id;
     previousPage.current = file.id;
     if (
-      !isActivePane ||
-      isTransient ||
+      changedPage ||
+      !activeBlockId ||
       !rootPath ||
-      !file.storageHandle?.relPath ||
+      !recentPath ||
       useFileStore.getState().openTarget !== "folder"
     )
       return;
-    const current = !changedPage && activeBlockId ? documentRef.current.getSnapshot() : null;
-    const start = current?.blocks.find((item) => item.id === activeBlockId)?.from;
-    const line =
-      start !== undefined
-        ? current?.markdown.slice(0, start).split(/\r\n|\n|\r/).length
-        : undefined;
-    useRecentPages.getState().remember(rootPath, file.storageHandle.relPath, line);
-  }, [activeBlockId, file.id, file.storageHandle?.relPath, isActivePane, isTransient, rootPath]);
+    const page = documentRef.current;
+    const field = runtimeRootRef.current?.querySelector<HTMLTextAreaElement>(
+      "textarea[data-native-block-editor]"
+    );
+    const rememberCaret = () => {
+      const { pages, remember } = useRecentPages.getState();
+      if (!pages.some((item) => item.root === rootPath && item.path === recentPath)) return;
+      const { blocks, markdown } = page.getSnapshot();
+      const block = blocks.find((item) => item.id === activeBlockId);
+      if (!block) return;
+      const head =
+        field?.selectionDirection === "backward" ? field.selectionStart : field?.selectionEnd;
+      const offset = head === undefined ? 0 : blockSourceOffsetForEditorOffset(block, head);
+      const lines = markdown.slice(0, block.from + offset).split(/\r\n|\n|\r/);
+      remember(rootPath, recentPath, lines.length, field ? lines.at(-1)?.length : undefined);
+    };
+    rememberCaret();
+    if (!field) return;
+    field.addEventListener("blur", rememberCaret);
+    window.addEventListener("pagehide", rememberCaret);
+    const stop = listenDesktop("shell://close-requested", rememberCaret);
+    return () => {
+      stop();
+      window.removeEventListener("pagehide", rememberCaret);
+      field.removeEventListener("blur", rememberCaret);
+      rememberCaret();
+    };
+  }, [activeBlockId, file.id, recentPath, rootPath]);
 
   // Resolve fragments on the mounted Page, after loading the latest disk revision.
   useEffect(() => {
@@ -1265,11 +1296,12 @@ export function MarkdownBlockRuntime({
       );
       return;
     }
-    const target = markdownBlockIdAtLine(blocks, line);
+    const column = "column" in revealRequest ? revealRequest.column : undefined;
+    const target = markdownSelectionAtLine(blocks, line, column);
     if (!target) return;
-    setActiveBlockId(target);
+    setActiveBlockId(target.blockId);
     setBlockSelection(null);
-    setPendingSelection({ blockId: target, anchor: 0, head: 0 });
+    setPendingSelection(target);
     // `revealRequest.token` is in the deps so two clicks on the same line both land.
   }, [revealRequest, file.id, clearReveal, isActiveEditor, isActivePane]);
 
@@ -3715,21 +3747,40 @@ function BlockSelectionToolbar({
   );
 }
 
-/**
- * The Block containing 1-based body `line`, or null.
- *
- * Block spans are byte offsets into the same Markdown the line number was counted over, so the
- * mapping is a line-ending count rather than anything the projection has to be asked about.
- */
-function markdownBlockIdAtLine(blocks: readonly MarkdownBlockView[], line: number): string | null {
+/** Older locations and non-caret navigation still target the start of the matching Block. */
+function markdownSelectionAtLine(
+  blocks: readonly MarkdownBlockView[],
+  line: number,
+  column?: number
+): MarkdownBlockSelectionRange | null {
   if (!Number.isFinite(line) || line < 1) return null;
   let current = 1;
   for (const block of blocks) {
-    const lines = block.raw.split(/\r\n|\n|\r/).length - 1 || 1;
-    if (line < current + lines) return block.id;
-    current += lines;
+    const lines = block.raw.split(/\r\n|\n|\r/);
+    const count = lines.length - 1 || 1;
+    if (line < current + count || block === blocks.at(-1)) {
+      const index = line - current;
+      const text = lines[index];
+      let offset = 0;
+      if (
+        text !== undefined &&
+        column !== undefined &&
+        Number.isSafeInteger(column) &&
+        column >= 0
+      ) {
+        let start = 0;
+        for (let i = 0; i < index; i++) start += lines[i].length + 1;
+        let caret = Math.min(column, text.length);
+        // Disk edits can move a surrogate pair across the remembered boundary.
+        if (/[\uDC00-\uDFFF]/.test(text.charAt(caret))) caret--;
+        const source = sourceOffsetForEditorOffset(block.raw, start + caret);
+        offset = editorOffsetForBlockSourceOffset(block, source);
+      }
+      return { blockId: block.id, anchor: offset, head: offset };
+    }
+    current += count;
   }
-  return blocks.at(-1)?.id ?? null;
+  return null;
 }
 
 export interface MarkdownFindOptions {

@@ -18,7 +18,7 @@ const plan: PageLinkRelocationPlan = {
       destinationPath: "Refs.md",
       expectedRevision: "B",
       markdown: "[[New]]\nPrivate text",
-      replacements: [{ kind: "wiki", targetId: "p", range, before: "Old", after: "New" }],
+      replacements: [{ kind: "wiki", targetId: "p", line: 1, range, before: "Old", after: "New" }],
     },
   ],
   skipped: [
@@ -27,6 +27,7 @@ const plan: PageLinkRelocationPlan = {
       sourcePath: "More.md",
       kind: "wiki",
       targetText: "Duplicate",
+      line: 17,
       range,
       reason: "ambiguous",
     },
@@ -68,6 +69,8 @@ describe("link repair preview", () => {
     for (const text of ["Refs.md", "Old", "New", "More.md", "Duplicate", "Multiple matches"]) {
       expect(screen.getByText(text)).toBeVisible();
     }
+    expect(screen.getByText("Old").closest("section")).toHaveTextContent("Body line 1");
+    expect(screen.getByText("Duplicate").closest("section")).toHaveTextContent("Body line 17");
     expect(complete).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
     await Promise.resolve();

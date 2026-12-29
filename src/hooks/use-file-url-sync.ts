@@ -102,7 +102,9 @@ export function useFileUrlSync(fileIdFromUrl: string | null) {
                   .getState()
                   .pages.find((item) => item.root === rootPath && item.path === path);
                 if (openTarget === "folder" && recent)
-                  usePageSessionStore.getState().requestReveal(nextFileId, recent.line);
+                  usePageSessionStore
+                    .getState()
+                    .requestReveal(nextFileId, recent.line, recent.column);
               }
               return;
             }

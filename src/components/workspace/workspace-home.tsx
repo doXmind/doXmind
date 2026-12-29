@@ -87,7 +87,9 @@ export function WorkspaceHome() {
                     type="button"
                     onClick={async () => {
                       if (await navigateToEditorFile(page.id))
-                        usePageSessionStore.getState().requestReveal(page.id, page.line);
+                        usePageSessionStore
+                          .getState()
+                          .requestReveal(page.id, page.line, page.column);
                     }}
                     className={`group flex w-full items-center justify-between gap-3 rounded-lg text-left hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring ${index === 0 ? "border border-border p-4" : "px-3 py-2"}`}
                   >

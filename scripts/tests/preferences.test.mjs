@@ -38,6 +38,38 @@ test("preferences survive a new launch and immediate quit with no workspace stat
   assert.equal(openPreferences(dir).snapshot()["doxmind-files"], undefined);
 });
 
+test("recent Pages retain a same-line caret change and reject text or invalid offsets", (t) => {
+  const dir = fixture(t);
+  const prefs = openPreferences(dir);
+  const key = "doxmind-recent-pages";
+  const window = {};
+  const save = (extra) =>
+    prefs.set(
+      key,
+      {
+        state: { pages: [{ root: "/notes", path: "计划.md", line: 3, ...extra }] },
+        version: 0,
+      },
+      window
+    );
+  save({});
+  prefs.snapshot(window);
+  save({ column: 0 });
+  assert.equal(prefs.snapshot()[key].state.pages[0].column, 0);
+  save({ column: 4 });
+  for (const invalid of [
+    { column: -1 },
+    { column: 1.5 },
+    { column: "text" },
+    { selection: "text" },
+    { column: 3, content: "text" },
+  ]) {
+    assert.throws(() => save(invalid), /Invalid preference/);
+  }
+  prefs.flush();
+  assert.equal(openPreferences(dir).snapshot()[key].state.pages[0].column, 4);
+});
+
 test("renderer cannot choose paths or save arbitrary Page content or invalid shapes", (t) => {
   const dir = fixture(t);
   const prefs = openPreferences(dir);

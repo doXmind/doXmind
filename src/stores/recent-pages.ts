@@ -7,11 +7,13 @@ interface RecentPage {
   path: string;
   /** One-based line in the Markdown body, independent of transient Block ids. */
   line: number;
+  /** Zero-based UTF-16 offset in this source line, absent on older records. */
+  column?: number;
 }
 
 interface RecentPages {
   pages: RecentPage[];
-  remember: (root: string, path: string, line?: number) => void;
+  remember: (root: string, path: string, line?: number, column?: number) => void;
   clear: () => void;
 }
 
@@ -19,11 +21,18 @@ export const useRecentPages = create<RecentPages>()(
   persist(
     (set, get) => ({
       pages: [],
-      remember(root, path, line) {
+      remember(root, path, line, column) {
         const { pages } = get();
         const prior = pages.find((page) => page.root === root && page.path === path);
-        const location = { root, path, line: line ?? prior?.line ?? 1 };
-        if (prior && prior === pages[0] && prior.line === location.line) return;
+        const location: RecentPage =
+          line === undefined && prior ? prior : { root, path, line: line ?? 1, column };
+        if (
+          prior &&
+          prior === pages[0] &&
+          prior.line === location.line &&
+          prior.column === location.column
+        )
+          return;
         set({ pages: [location, ...pages.filter((page) => page !== prior)].slice(0, 60) });
       },
       clear: () => set({ pages: [] }),

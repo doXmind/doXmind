@@ -49,7 +49,7 @@ describe("WorkspaceHome", () => {
 
   it("shows only existing Pages in this root and requests the last active line after navigation", async () => {
     const { remember } = useRecentPages.getState();
-    remember("/projects", "notes/Plan.md", 17);
+    remember("/projects", "notes/Plan.md", 17, 6);
     remember("/other", "notes/Plan.md", 5);
     remember("/projects", "missing.md", 7);
     navigate.mockResolvedValue(true);
@@ -60,6 +60,7 @@ describe("WorkspaceHome", () => {
       expect(usePageSessionStore.getState().revealRequest).toMatchObject({
         pageId: "plan",
         line: 17,
+        column: 6,
       })
     );
     expect(navigate).toHaveBeenCalledWith("plan");

@@ -53,7 +53,7 @@ When a folder is open, **File → New Page** (`Cmd/Ctrl+N`) creates a real Markd
 ### Recent items and drag-and-drop
 
 - The welcome screen lists recent standalone files and workspace folders.
-- Reopen a folder and choose a Page under **Continue writing** to return to its last active Block. The home screen shows up to four recent Pages still present in that folder. Positions use body line numbers, so external edits can shift the destination.
+- Reopen a folder and choose a Page under **Continue writing**. The home screen shows up to four recent Pages still present in that folder. Plain text can resume at the previous caret, including in a multiline paragraph. Other editing surfaces and older records return to the Block. Positions are based on body lines and columns, so external edits can shift the destination. The history stores locations without Page text.
 - **Clear Recents** also clears saved Page locations. Clearing history leaves your files intact.
 - Drag a folder onto the welcome screen to mount it as a workspace.
 - Drag a supported standalone file onto the welcome screen to open it.
@@ -84,6 +84,7 @@ The sidebar is a direct view of the selected folder.
 Page and Folder relocation first scans the complete workspace Page snapshot and
 shows the planned exact link repairs plus any warnings. Choose **Show details**
 to check the affected paths, old and new link targets, and skipped links.
+The numbers refer to the original Markdown body, starting at line 1 after any frontmatter.
 If you edited a Page while the preview was being prepared, save it and retry.
 Editing pauses during the move. Approval submits one revision-checked
 transaction that moves the source and unchanged Legacy Sidecar
@@ -249,6 +250,8 @@ Resize, crop, deletion, remote-image fetching, and binary image editing are not 
 Autosave writes after a short pause. `Cmd/Ctrl+S` saves immediately.
 
 When Autosave is off, switching workspaces in the same window with unsaved edits prompts you to save, discard or cancel. Cancel keeps the current workspace open. A failed or cancelled save stops the switch.
+
+Closing a window waits for a save decision from each pane. If saving takes too long, the window stays open and displays a message. Check the save status and try closing it again. A late save cannot close the window on its own.
 
 Save atomically writes only the Page's `.md`/`.markdown` file. It does not create or update a `.doxmind` sidecar. Authored `^block-id` anchors remain ordinary Markdown source; session block ids, selections, undo history, previews, and rendered HTML are temporary or derived state.
 

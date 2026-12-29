@@ -86,8 +86,82 @@ async function rename() {
   await button("Show details").click();
   const dialog = page.getByRole("dialog", { name: "Review link changes" });
   await expect(dialog).toContainText("Plan.md");
+  await expect(dialog).toContainText("Body line 5");
   await expect(dialog.locator("del")).toHaveText("Decision");
   await expect(dialog.locator("ins")).toHaveText("Release notes");
+}
+async function checkLongDocument() {
+  const file = path.join(study, "Long document.md");
+  const paragraph = "第一行\n中文😀继续";
+  const filler = Array.from(
+    { length: 200 },
+    (_, i) => `段落 ${i} · ${"项目背景与时间安排。".repeat(12)}`
+  );
+  const body = ["# Long document", paragraph, ...filler].join("\n\n") + "\n";
+  const committed = paragraph.replace("继续", "输入继续");
+  const field = () => editor().locator("textarea[data-native-block-editor]:visible").first();
+  const caret = () => field().evaluate((node) => [node.selectionStart, node.selectionEnd]);
+  const position = "第一行\n中文😀".length;
+  await fs.writeFile(file, body, { flag: "wx" });
+  await page.locator(".sidebar-glass").getByText("Long document", { exact: true }).click();
+  await editor()
+    .getByText(/中文😀继续/)
+    .last()
+    .click();
+  await expect(field()).toHaveValue(paragraph);
+  await field().evaluate((node, p) => node.setSelectionRange(p, p), position);
+  // Chromium IME events exercise the real controlled textarea without depending on
+  // the host keyboard layout or installing a system input method.
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Input.imeSetComposition", {
+      text: "shuru",
+      selectionStart: 5,
+      selectionEnd: 5,
+    });
+    await expect(field()).toHaveValue(paragraph.replace("继续", "shuru继续"));
+    await cdp.send("Input.insertText", { text: "输入" });
+  } finally {
+    await cdp.detach();
+  }
+  await expect(field()).toHaveValue(committed);
+  assert.equal(await fs.readFile(file, "utf8"), body);
+  await field().evaluate((node, p) => node.setSelectionRange(p, p), position);
+  await expect(field()).toBeFocused();
+  await expect.poll(caret).toEqual([position, position]);
+  await snap("long-document");
+  await stop();
+  const expected = body.replace(paragraph, committed);
+  assert.equal(await fs.readFile(file, "utf8"), expected);
+  const latest = (await preferences())["doxmind-recent-pages"].state.pages[0];
+  assert.deepEqual(latest, { root: study, path: "Long document.md", line: 4, column: 4 });
+  console.log("PASS long document, IME composition, exact save and caret capture on quit");
+
+  await start();
+  await text("Study").click();
+  await page.getByRole("button", { name: /Long document.md.*Line 4/ }).click();
+  await expect(field()).toHaveValue(committed);
+  await expect(field()).toBeFocused();
+  await expect.poll(caret).toEqual([position, position]);
+  assert.equal(await fs.readFile(file, "utf8"), expected);
+  await snap("resume-caret");
+  console.log("PASS relaunch at the same caret after an emoji on a multiline paragraph");
+  await app.evaluate(({ Menu, BrowserWindow }) => {
+    const file = Menu.getApplicationMenu().items.find((item) => item.label === "File");
+    const recent = file.submenu.items.find((item) => item.label === "Open Recent");
+    const clear = recent.submenu.items.find((item) => item.label === "Clear Recents");
+    if (!clear?.enabled) throw new Error("Clear Recents is unavailable");
+    clear.click(clear, BrowserWindow.getAllWindows()[0], {});
+  });
+  await expect
+    .poll(async () => (await preferences())["doxmind-recent-pages"].state.pages)
+    .toEqual([]);
+  await stop();
+  const cleared = await preferences();
+  assert.deepEqual(cleared["doxmind-recent-pages"].state.pages, []);
+  assert.deepEqual(cleared["doxmind-files"].state.recents, []);
+  assert.equal(await fs.readFile(file, "utf8"), expected);
+  console.log("PASS Clear Recents followed by quit leaves history empty and Page intact");
 }
 try {
   for (const dir of [study, writing, evidence, profile]) await fs.mkdir(dir, { recursive: true });
@@ -212,7 +286,7 @@ try {
   assert.equal(await read(), external);
   assert.equal(await fs.readFile(legacy, "utf8"), "untouched legacy data");
   console.log("PASS external edit, body comparison and exclusive copy");
-  await stop();
+  await checkLongDocument();
   assert.deepEqual(errors, []);
   await fs.rm(path.join(evidence, "failure.png"), { force: true });
   await fs.rm(root, { recursive: true, force: true });

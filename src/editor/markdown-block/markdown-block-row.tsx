@@ -539,7 +539,7 @@ function MarkdownBlockRowView({
    * the effect scrolls at all.
    */
   const pointerActivatedRef = useRef(false);
-  const composingRef = useRef(false);
+  const composingTargetRef = useRef<EventTarget | null>(null);
   /**
    * The textarea's own value while an IME composition is open.
    *
@@ -1013,7 +1013,7 @@ function MarkdownBlockRowView({
   }, [active, sourceOnly]);
 
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
-    if (composingRef.current) {
+    if (composingTargetRef.current === event.currentTarget) {
       // Track the DOM value so React's controlled value keeps matching it, but issue no command:
       // an IME composition is one edit, committed once at `compositionend`.
       setComposingValue(event.target.value);
@@ -1038,7 +1038,6 @@ function MarkdownBlockRowView({
   ) => {
     const from = Math.min(editorSelection.anchor, editorSelection.head);
     const to = Math.max(editorSelection.anchor, editorSelection.head);
-    if (event.nativeEvent.isComposing) return;
     // Boundary tests must run in the offsets the user can actually see. The semantic surface
     // hides Markdown delimiters, so source offset 2 of `**bold**` is visible offset 0 — testing
     // `from === 0` there makes every boundary key silently do nothing.
@@ -1558,6 +1557,24 @@ function MarkdownBlockRowView({
           marginLeft: `calc(-4rem + ${(block.depth ?? 0) * 1.5}rem)`,
         } satisfies CSSProperties
       }
+      onCompositionStartCapture={(event) => {
+        composingTargetRef.current = event.target;
+      }}
+      onCompositionEndCapture={() => {
+        composingTargetRef.current = null;
+      }}
+      onKeyDownCapture={(event) => {
+        // A table cell or callout handles Enter before handing keys back to the row. Keep IME
+        // keys out of those handlers while preserving the browser's own candidate selection.
+        // At the composition boundary the only signal can be the IME process key (229).
+        if (
+          composingTargetRef.current === event.target ||
+          event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229
+        ) {
+          event.stopPropagation();
+        }
+      }}
       onKeyDown={(event) => {
         if (event.target === event.currentTarget && blockSelected) {
           onBlockSelectionKeyDown?.(block.id, event);
@@ -1895,14 +1912,12 @@ function MarkdownBlockRowView({
                   onChange={handleChange}
                   onPaste={handlePaste}
                   onCompositionStart={(event) => {
-                    composingRef.current = true;
                     setInlineSelection(null);
                     setComposingValue(event.currentTarget.value);
                     onCompositionStart(block.id);
                   }}
                   onCompositionUpdate={(event) => setComposingValue(event.currentTarget.value)}
                   onCompositionEnd={(event) => {
-                    composingRef.current = false;
                     const settled = event.currentTarget.value;
                     const caret = event.currentTarget.selectionEnd;
                     setComposingValue(null);
@@ -1920,12 +1935,16 @@ function MarkdownBlockRowView({
                   }}
                   onKeyDown={handleTextareaKeyDown}
                   onKeyUp={(event) => {
-                    if (event.nativeEvent.isComposing) return;
+                    if (
+                      composingTargetRef.current === event.currentTarget ||
+                      event.nativeEvent.isComposing
+                    )
+                      return;
                     updateInlineSelection(event.currentTarget);
                   }}
                   onMouseUp={(event) => updateInlineSelection(event.currentTarget)}
                   onSelect={(event) => {
-                    if (composingRef.current) return;
+                    if (composingTargetRef.current === event.currentTarget) return;
                     updateInlineSelection(event.currentTarget);
                   }}
                 />

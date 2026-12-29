@@ -1,6 +1,6 @@
 import { createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ComponentProps } from "react";
+import { type ComponentProps, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mermaidTheme, renderMermaidSvg, renderMermaidSvgLight, renderToString } = vi.hoisted(
@@ -103,6 +103,109 @@ function placeCaret(editor: HTMLElement, offset: number) {
   selection?.removeAllRanges();
   selection?.addRange(range);
 }
+
+describe("MarkdownBlockRow IME", () => {
+  it("replaces a selection beside emoji in long prose before allowing another split", () => {
+    const before = "长段落中的文字。".repeat(512) + "👩🏽‍💻";
+    const after = "🧭后文不变";
+    const source = before + "被选中的文字" + after;
+    const [block] = MarkdownBlockDocument.fromMarkdown(source).getSnapshot().blocks;
+    const handlers = slashHandlers();
+    function Prose() {
+      const [current, setCurrent] = useState(block);
+      return (
+        <MarkdownBlockRow
+          block={current}
+          active
+          {...handlers}
+          onChange={(id, text) => {
+            handlers.onChange(id, text);
+            setCurrent(MarkdownBlockDocument.fromMarkdown(text).getSnapshot().blocks[0]);
+          }}
+        />
+      );
+    }
+    render(<Prose />);
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Markdown block" });
+    field.setSelectionRange(before.length, source.length - after.length);
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: before + "pin" + after } });
+    // Some key events carry no native composition flag even while the candidate window is open.
+    fireEvent.keyDown(field, { key: "Backspace", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(handlers.onDelete).not.toHaveBeenCalled();
+    expect(handlers.onSplit).not.toHaveBeenCalled();
+    expect(handlers.onChange).not.toHaveBeenCalled();
+
+    const settled = before + "拼音" + after;
+    const caret = before.length + "拼音".length;
+    fireEvent.change(field, { target: { value: settled } });
+    field.setSelectionRange(caret, caret);
+    fireEvent.compositionEnd(field, { data: "拼音" });
+    expect(handlers.onChange).toHaveBeenCalledExactlyOnceWith(block.id, settled);
+    expect(field.value).toBe(settled);
+    expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(false);
+    expect(handlers.onSplit).toHaveBeenCalledExactlyOnceWith(block.id, caret, caret);
+  });
+
+  it("keeps the key closing composition out of shortcuts even after compositionend", () => {
+    const [block] = MarkdownBlockDocument.fromMarkdown("**中文**").getSnapshot().blocks;
+    const handlers = slashHandlers();
+    render(<MarkdownBlockRow block={block} active {...handlers} />);
+    const field = screen.getByRole("textbox", { name: "Markdown block" });
+    expect(fireEvent.keyDown(field, { key: "Enter", isComposing: true })).toBe(true);
+    fireEvent.compositionStart(field);
+    fireEvent.compositionEnd(field);
+    expect(fireEvent.keyDown(field, { key: "Enter", keyCode: 229 })).toBe(true);
+    expect(handlers.onSplit).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(false);
+    expect(handlers.onSplit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Enter", "Backspace"])("leaves %s in a callout body to the IME", (key) => {
+    const [block] =
+      MarkdownBlockDocument.fromMarkdown("> [!NOTE] 标题\n> 原文\n").getSnapshot().blocks;
+    const handlers = slashHandlers();
+    render(<MarkdownBlockRow block={block} active {...handlers} />);
+    const body = screen.getByRole("textbox", { name: "Callout body" });
+    placeCaret(body, 0);
+    fireEvent.compositionStart(body);
+    fireEvent.keyDown(body, { key, isComposing: true });
+    expect(handlers.onChange).not.toHaveBeenCalled();
+    typeInto(body, "中文原文");
+    fireEvent.compositionEnd(body, { data: "中文" });
+    expect(handlers.onChange).toHaveBeenCalledExactlyOnceWith(
+      block.id,
+      "> [!NOTE] 标题\n> 中文原文",
+      undefined
+    );
+  });
+
+  it("does not append a table row when Enter confirms the last cell's candidate", () => {
+    const source = "| 姓名 | 城市 |\n| --- | --- |\n| 张 | 北京 |";
+    const [block] = MarkdownBlockDocument.fromMarkdown(source).getSnapshot().blocks;
+    const handlers = slashHandlers();
+    render(
+      <MarkdownBlockRow
+        block={block}
+        active
+        {...handlers}
+        selection={{ anchor: 0, head: 0, entry: -1 }}
+      />
+    );
+    const cell = screen.getByRole("textbox", { name: "Table cell" });
+    expect(cell).toHaveTextContent("张");
+    fireEvent.compositionStart(cell);
+    typeInto(cell, "张三");
+    fireEvent.keyDown(cell, { key: "Enter" });
+    expect(handlers.onChange).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(cell, { data: "三" });
+    expect(handlers.onChange).toHaveBeenCalledExactlyOnceWith(
+      block.id,
+      source.replace("张", "张三")
+    );
+  });
+});
 
 describe("MarkdownBlockRow semantic previews", () => {
   beforeEach(() => {

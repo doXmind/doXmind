@@ -117,8 +117,11 @@ function Impact({ plan }: { plan: RelocationPlan }) {
               {write.replacements.map((change) => (
                 <div
                   key={change.range.from}
-                  className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 py-1 font-mono"
+                  className="grid grid-cols-[auto_1fr_auto_1fr] items-center gap-2 py-1 font-mono"
                 >
+                  <span className="whitespace-nowrap font-sans tabular-nums text-muted-foreground">
+                    {t("linkBodyLine", { line: change.line })}
+                  </span>
                   <del className="min-w-0 text-muted-foreground">
                     <bdi>{change.before}</bdi>
                   </del>
@@ -135,6 +138,9 @@ function Impact({ plan }: { plan: RelocationPlan }) {
               <h3 className="mb-1 font-medium">
                 <bdi>{item.sourcePath}</bdi>
               </h3>
+              <span className="me-2 whitespace-nowrap tabular-nums text-muted-foreground">
+                {t("linkBodyLine", { line: item.line })}
+              </span>
               <bdi className="font-mono">{item.targetText}</bdi>
               <span className="ms-2 text-muted-foreground">{t(`skipReason.${item.reason}`)}</span>
             </section>

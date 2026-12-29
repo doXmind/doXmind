@@ -480,6 +480,9 @@ async function dispatch(event, cmd, args) {
         targetFileId: args.targetFileId,
         showSaveDialog: (ownerWindow, options) => dialog.showSaveDialog(ownerWindow, options),
       });
+    case "shell_close_ready":
+      if (win && event.senderFrame === sender.mainFrame) windowLifecycle.closeListenerReady(win);
+      return null;
     case "shell_close_window":
       if (win) {
         windowLifecycle.closeWindowNow(win);
