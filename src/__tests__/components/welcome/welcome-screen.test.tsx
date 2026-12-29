@@ -56,6 +56,11 @@ describe("StratigraphyWelcome", () => {
     );
 
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("doXmind");
+    const [mark, wordmark] = screen.getByRole("banner").querySelectorAll("svg");
+    expect(mark).toHaveAttribute("width", "36");
+    expect(wordmark).toHaveAttribute("viewBox", "0 0 500 100");
+    expect(wordmark.querySelector("text, image")).toBeNull();
+    expect(screen.queryByRole("img", { name: "doXmind" })).toBeNull();
     expect(screen.getByRole("button", { name: /new/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /open folder/i })).toBeInTheDocument();
     expect(screen.queryByText("01")).not.toBeInTheDocument();
@@ -112,6 +117,11 @@ describe("StratigraphyWelcome", () => {
       />
     );
 
+    expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName("doXmind home");
+    const mark = document.querySelector('svg[viewBox="0 0 312 365"]');
+    expect(mark).toHaveAttribute("width", "32");
+    expect(mark).toHaveAttribute("height", "32");
+    expect(document.querySelector('svg[viewBox="0 0 500 100"]')).toBeNull();
     expect(screen.queryByRole("button", { name: /Continue writing/ })).toBeNull();
     expect(screen.getByText("Recent")).toBeInTheDocument();
     expect(screen.getByText("Quick actions")).toBeInTheDocument();

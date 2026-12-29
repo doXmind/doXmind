@@ -4,7 +4,7 @@ import { useId, useMemo, useRef, useState } from "react";
 import { useFormatter, useLocale, useNow, useTranslations } from "next-intl";
 import { ArrowRight, FilePlus, FileText, Folder, FolderOpen } from "@/components/icons";
 import { DocumentGlyph } from "@/components/icons/document-glyphs";
-import { Logo } from "@/components/ui/logo";
+import { Logo, LogoMark } from "@/components/ui/logo";
 import { LaunchChoice, ResumePage } from "./launch-actions";
 import { compactPath } from "./compact-path";
 import styles from "./launch.module.css";
@@ -35,7 +35,7 @@ function FirstRunState({
   return (
     <>
       <header className="flex flex-col items-center text-center">
-        <Logo animated={false} />
+        <Logo animated={false} decorative />
         <h1 className="sr-only">{t("firstRunTag")}</h1>
         <p className={styles.intro}>{t("firstRunLocalNote")}</p>
       </header>
@@ -66,7 +66,7 @@ function RecentState({ entries, onCreateNew, onOpenFolder }: Actions & { entries
   const [latest] = entries;
   return (
     <>
-      <Logo animated={false} />
+      <LogoMark size={32} />
       <h1 className="sr-only">{t("recentTag")}</h1>
       {latest.resume && (
         <ResumePage

@@ -9,12 +9,13 @@ interface LogoProps {
   size?: "sm" | "md" | "lg";
   className?: string;
   animated?: boolean;
+  decorative?: boolean;
 }
 
 const sizeConfig = {
-  sm: { icon: 24, text: 16, gap: 8 },
-  md: { icon: 40, text: 24, gap: 12 },
-  lg: { icon: 80, text: 48, gap: 20 },
+  sm: { icon: 24, wordmark: 14, gap: 6 },
+  md: { icon: 36, wordmark: 20, gap: 8 },
+  lg: { icon: 80, wordmark: 40, gap: 20 },
 };
 
 const iconPaths = [
@@ -27,9 +28,9 @@ const iconPaths = [
 const ICON_VIEWBOX = "0 0 312 365";
 const ICON_CENTER = "156px 182.5px";
 
-function StaticLogoIcon({ size = 40, className }: { size?: number; className?: string }) {
+export function LogoMark({ size }: { size: number }) {
   return (
-    <svg viewBox={ICON_VIEWBOX} width={size} height={size} className={className} aria-hidden="true">
+    <svg viewBox={ICON_VIEWBOX} width={size} height={size} aria-hidden="true">
       {iconPaths.map((d, i) => (
         <path key={i} d={d} fill="currentColor" />
       ))}
@@ -80,16 +81,43 @@ function AnimatedLogoIcon({ size = 40 }: { size?: number }) {
   );
 }
 
-function LogoText({ size = 24, className }: { size?: number; className?: string }) {
+// Both ascenders and the dot of the i follow the angle of the mark's upper right pane.
+const letterD =
+  "M54 5.3Q54 3.7 55.6 3.3L64.7 .65Q66.5 .12 66.5 1.95V97H54.6V86.1C49.8 94.6 41.7 99 31 99 12.7 99 0 84 0 62.7 0 41.5 12.9 26.5 31.4 26.5 41.4 26.5 49.3 30.8 54 38.8ZM33.6 37.3C20.7 37.3 12.6 47.2 12.6 62.7S20.7 88.2 33.6 88.2C46.4 88.2 54.4 78.2 54.4 62.7S46.4 37.3 33.6 37.3Z";
+
+function Wordmark({ height }: { height: number }) {
   return (
-    <span
-      className={cn("tracking-tight", className)}
-      style={{ fontSize: size, letterSpacing: "-0.03em" }}
+    <svg
+      viewBox="0 0 500 100"
+      width={height * 5}
+      height={height}
+      fill="currentColor"
+      fillRule="evenodd"
+      aria-hidden="true"
     >
-      <span className="font-light">do</span>
-      <span className="font-black">X</span>
-      <span className="font-light">mind</span>
-    </span>
+      <path d={letterD} />
+      <path
+        transform="translate(76)"
+        d="M33.5 26.5C53.5 26.5 67 41.1 67 62.7S53.5 99 33.5 99 0 84.3 0 62.7 13.5 26.5 33.5 26.5ZM33.5 37.3C20.6 37.3 12.6 47.2 12.6 62.7S20.6 88.2 33.5 88.2 54.4 78.2 54.4 62.7 46.4 37.3 33.5 37.3Z"
+      />
+      <path
+        transform="translate(145)"
+        d="M2 10H16.6L37.3 42.3 58.6 10H72L44 51.5 74.5 97H59.8L36.7 61.2 13.5 97H0L30 52.4Z"
+      />
+      <path
+        transform="translate(226)"
+        d="M0 28.4H12V38.3C16 30.8 23.5 26.5 32.7 26.5 42.9 26.5 50.1 31.5 53.3 39.5 58.1 31.1 66.6 26.5 76.7 26.5 91.9 26.5 100.1 36 100.1 52V97H87.6V54.3Q87.6 37.6 73 37.6C63 37.6 56.3 45.3 56.3 57V97H43.8V54.3Q43.8 37.6 29.2 37.6C19.2 37.6 12.5 45.3 12.5 57V97H0Z"
+      />
+      <path
+        transform="translate(338)"
+        d="M1.6 28.4H14.1V97H1.6ZM.8 7.35Q.8 4 4 3.1L10.7 1.22Q14.9 .05 14.9 4.65V10.9Q14.9 14.25 11.7 15.15L5 17.03Q.8 18.2 .8 13.6Z"
+      />
+      <path
+        transform="translate(366)"
+        d="M0 28.4H12V39C16.6 30.6 24.5 26.5 34.7 26.5 50.4 26.5 59.4 36.4 59.4 53V97H46.9V55.5C46.9 43.7 41.6 37.6 31.3 37.6 20 37.6 12.5 45.8 12.5 57.7V97H0Z"
+      />
+      <path transform="translate(433.5)" d={letterD} />
+    </svg>
   );
 }
 
@@ -98,40 +126,26 @@ export function Logo({
   size = "md",
   className,
   animated = true,
+  decorative = false,
 }: LogoProps) {
   const config = sizeConfig[size];
-  const IconComponent = animated ? AnimatedLogoIcon : StaticLogoIcon;
+  const IconComponent = animated ? AnimatedLogoIcon : LogoMark;
 
-  if (variant === "icon") {
-    return (
-      <div className={cn("flex items-center justify-center", className)} aria-label="doXmind">
-        <IconComponent size={config.icon} />
-      </div>
-    );
-  }
-
-  if (variant === "stacked") {
-    return (
-      <div
-        className={cn("flex flex-col items-center justify-center", className)}
-        style={{ gap: config.gap }}
-        aria-label="doXmind"
-      >
-        <IconComponent size={config.icon} />
-        <LogoText size={config.text} />
-      </div>
-    );
-  }
-
-  // horizontal (default)
   return (
     <div
-      className={cn("flex items-center", className)}
+      className={cn(
+        "flex items-center",
+        variant === "stacked" && "flex-col",
+        variant !== "horizontal" && "justify-center",
+        className
+      )}
       style={{ gap: config.gap }}
-      aria-label="doXmind"
+      role={decorative ? undefined : "img"}
+      aria-label={decorative ? undefined : "doXmind"}
+      aria-hidden={decorative || undefined}
     >
       <IconComponent size={config.icon} />
-      <LogoText size={config.text} />
+      {variant !== "icon" && <Wordmark height={config.wordmark} />}
     </div>
   );
 }
