@@ -58,6 +58,15 @@ try {
     if (m.type() === "error") errors.push(m.text());
   });
   assert.equal(await app.evaluate(({ app }) => app.getPath("userData")), profile);
+  if (process.platform === "darwin") {
+    const { disabled, skippedTasks } = await app.evaluate(({ app }) => ({
+      disabled: app.commandLine.getSwitchValue("disable-features").split(","),
+      skippedTasks: app.commandLine.hasSwitch("disable-best-effort-tasks"),
+    }));
+    assert(disabled.includes("BrowsingTopics"));
+    assert.equal(skippedTasks, false, "Background work must run during the quit check");
+    console.log("PASS Topics storage disabled on macOS with background tasks enabled");
+  }
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
   }, dir);

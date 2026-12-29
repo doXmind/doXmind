@@ -6,11 +6,19 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 
 // Exercise the real shell dispatcher without starting Electron or using the system clipboard.
-function mockShell(writeText) {
+function mockShell(writeText, platform = process.platform, switches = new Map()) {
   const main = new URL("../../electron/main.js", import.meta.url);
   const require = createRequire(main);
   const electron = {
-    app: { on() {}, requestSingleInstanceLock: () => false, quit() {} },
+    app: {
+      on() {},
+      requestSingleInstanceLock: () => false,
+      quit() {},
+      commandLine: {
+        getSwitchValue: (name) => switches.get(name) ?? "",
+        appendSwitch: (name, value) => switches.set(name, value),
+      },
+    },
     BrowserWindow: { fromWebContents: () => null },
     clipboard: { writeText },
   };
@@ -18,6 +26,7 @@ function mockShell(writeText) {
     readFileSync(main, "utf8") + '\nrendererServer = { url: "http://127.0.0.1:43127" }; dispatch;',
     {
       __dirname: fileURLToPath(new URL(".", main)),
+      process: { platform },
       require(name) {
         if (name === "electron") return electron;
         if (name === "./menus" || name === "./updater") return {};
@@ -26,6 +35,20 @@ function mockShell(writeText) {
     }
   );
 }
+
+test("only macOS opts out of Topics storage without replacing other startup switches", () => {
+  for (const [platform, existing, expected] of [
+    ["darwin", "", "BrowsingTopics"],
+    ["darwin", "First,Second", "First,Second,BrowsingTopics"],
+    ["darwin", "First,BrowsingTopics", "First,BrowsingTopics"],
+    ["win32", "", ""],
+    ["linux", "First", "First"],
+  ]) {
+    const switches = new Map([["disable-features", existing]]);
+    mockShell(undefined, platform, switches);
+    assert.deepEqual([...switches], [["disable-features", expected]]);
+  }
+});
 
 test("only a trusted main frame can write plain text through the shell", async () => {
   const writes = [];

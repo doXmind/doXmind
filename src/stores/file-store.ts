@@ -31,11 +31,11 @@ const log = storeLogger.child("File");
 
 // Paths and authored ids can coincide across workspaces, even after a close/reopen
 // of the same folder. Old reads must neither block nor commit into the next session.
-let workspaceSession = { pendingReads: new Set<string>() };
+let workspaceSession = { pendingReads: new Map<string, Promise<void>>() };
 let fileNavigationRequest = 0;
 
 function replaceWorkspaceSession() {
-  workspaceSession = { pendingReads: new Set<string>() };
+  workspaceSession = { pendingReads: new Map<string, Promise<void>>() };
   fileNavigationRequest++;
 }
 
@@ -1056,12 +1056,12 @@ export const useFileStore = create<FileState>()(
           });
           return;
         }
-        // Prevent duplicate concurrent fetches for the same file
+        // A second navigation to the same Page must wait for the first read too.
         const session = workspaceSession;
-        if (session.pendingReads.has(fileId)) return;
-        session.pendingReads.add(fileId);
+        const pending = session.pendingReads.get(fileId);
+        if (pending) return options?.throwOnError ? pending : pending.catch(() => undefined);
         try {
-          await perfAsync(
+          const read = perfAsync(
             "doxmind.loadFileContent.total",
             async () => {
               const file = get().files.find((f) => f.id === fileId);
@@ -1138,6 +1138,8 @@ export const useFileStore = create<FileState>()(
             },
             { fileId, forced: !!options?.force }
           );
+          session.pendingReads.set(fileId, read);
+          await read;
         } catch (error) {
           log.error("Failed to load file content", error);
           if (options?.throwOnError) throw error;
@@ -1603,18 +1605,22 @@ export const useFileStore = create<FileState>()(
           }
         }
 
-        // Switching back to a cached Page must still observe edits made outside the app. Read
-        // before navigation so a failed or missing disk read cannot open a blank/stale editor.
+        // With a Page already on screen, keep its tab and editor together until the
+        // next read completes. Switching between ready Pages lets React reuse rows.
+        // Cached targets still require a fresh read to observe external edits.
+        const loaded = get().loadedContentIds;
         if (
           id &&
           requestedFile &&
-          get().loadedContentIds.has(id) &&
+          (loaded.has(id) ||
+            (previousId && loaded.has(previousId) && isMarkdownFile(requestedFile))) &&
           !id.startsWith(TRANSIENT_ID_PREFIX)
         ) {
           try {
             const requestedPath = storagePathKey(requestedFile.storageHandle);
             await get().loadFileContent(id, { force: true, throwOnError: true });
-            if (request !== fileNavigationRequest) return false;
+            if (request !== fileNavigationRequest || get().currentFileId !== previousId)
+              return false;
             const refreshed =
               get().files.find((file) => file.id === id) ??
               (requestedPath

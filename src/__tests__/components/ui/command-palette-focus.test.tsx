@@ -86,7 +86,7 @@ describe("Command palette focus", () => {
     const glyph = (name: RegExp) =>
       screen.getByRole("option", { name }).querySelector("svg")?.dataset.glyph;
     expect(glyph(/Daily Note/i)).toBe("CalendarDays");
-    expect(glyph(/View references/i)).toBe("Link2");
+    expect(glyph(/View references/i)).toBe("References");
     expect(glyph(/Estimate/)).toBe("PdfGlyph");
   });
 

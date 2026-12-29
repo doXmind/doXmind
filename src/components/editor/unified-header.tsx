@@ -4,7 +4,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   Check,
-  Link2,
   Copy,
   Download,
   Keyboard,
@@ -12,8 +11,9 @@ import {
   MoreHorizontal,
   Palette,
   PanelLeft,
+  References,
   Save,
-  Search,
+  FindPage,
   X,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -418,7 +418,11 @@ export function UnifiedHeader() {
                       >
                         <DocumentGlyph
                           file={file}
-                          className="h-4 w-4 shrink-0 text-[var(--sidebar-icon)]"
+                          active={isActive}
+                          className={cn(
+                            "h-4 w-4 shrink-0",
+                            !isActive && "text-[var(--sidebar-icon)]"
+                          )}
                         />
                         <span className="min-w-0 flex-1 truncate">{displayName}</span>
                         {isActive && isPage && isSaving ? (
@@ -509,7 +513,7 @@ export function UnifiedHeader() {
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => viewReferencesCommand.run()}
                   >
-                    <Link2 aria-hidden className="h-4 w-4" />
+                    <References aria-hidden className="h-4 w-4" />
                     <span className="hidden md:inline">{t("referencesLabel")}</span>
                   </Button>
                 </Tooltip>
@@ -576,7 +580,7 @@ export function UnifiedHeader() {
                     </DropdownMenuItem>
 
                     <DropdownMenuItem onClick={handleFind}>
-                      <Search className="mr-2 h-4 w-4" />
+                      <FindPage className="mr-2 h-4 w-4" />
                       {t("find")}
                       <span className="ml-auto text-xs text-muted-foreground">
                         {formatShortcut("Ctrl+F")}
@@ -584,7 +588,7 @@ export function UnifiedHeader() {
                     </DropdownMenuItem>
                     {canViewReferences && (
                       <DropdownMenuItem onClick={() => viewReferencesCommand.run()}>
-                        <Link2 className="mr-2 h-4 w-4" />
+                        <References className="mr-2 h-4 w-4" />
                         <span>{t("viewReferences")}</span>
                         {referenceBinding && (
                           <span aria-hidden className="ml-auto text-xs text-muted-foreground">

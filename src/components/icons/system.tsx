@@ -3,54 +3,66 @@ import { icon } from "./icon";
 export const Keyboard = icon(
   "Keyboard",
   <>
-    <rect x="1.6" y="3.95" width="16.8" height="12.1" rx="2.7" />
+    <rect x="1.65" y="3.8" width="16.7" height="12.4" rx="3.4" />
     <path
       strokeWidth="1.8"
-      d="M4.9 7.5H5m3.25 0h.1m3.3 0h.1m3.25 0h.1m-10.2 3H5m3.25 0h.1m3.3 0h.1m3.25 0h.1"
+      d="M5 7.35h.05m3.25 0h.05m3.3 0h.05m3.25 0H15M5 10.15h.05m3.25 0h.05m3.3 0h.05m3.25 0H15"
     />
-    <path d="M7.1 13.1h5.8" />
+    <path strokeWidth="1.45" d="M7.25 13.05h5.5" />
   </>
+);
+export const Command = icon(
+  "Command",
+  <path d="M6.9 6.9H4.65a2.25 2.25 0 1 1 2.25-2.25v10.7a2.25 2.25 0 1 1-2.25-2.25h10.7a2.25 2.25 0 1 1-2.25 2.25V4.65a2.25 2.25 0 1 1 2.25 2.25Z" />
 );
 export const Settings = icon(
   "Settings",
   <>
-    <path d="m8.52 2.15 2.96 0 .75 1.9 1.66.95 2.03-.33 1.5 2.6-1.28 1.58v2.3l1.28 1.58-1.5 2.6-2.03-.33-1.66.95-.75 1.9H8.52l-.75-1.9L6.11 15l-2.03.33-1.5-2.6 1.28-1.58v-2.3L2.58 7.27l1.5-2.6L6.11 5l1.66-.95Z" />
-    <circle cx="10" cy="10" r="2.9" />
+    <path d="M9.4 2h1.2q1 0 1.3.95l.28.84q.14.46.63.73l.72.42q.45.26.96.14l.85-.18q.98-.22 1.48.65l.6 1.04q.5.87-.16 1.6l-.58.65q-.34.38-.34.93v.46q0 .55.34.93l.58.65q.66.73.16 1.6l-.6 1.04q-.5.87-1.48.65l-.85-.18q-.51-.12-.96.14l-.72.42q-.49.27-.63.73l-.28.84q-.3.95-1.3.95H9.4q-1 0-1.3-.95l-.28-.84q-.14-.46-.63-.73l-.72-.42q-.45-.26-.96-.14l-.85.18q-.98.22-1.48-.65l-.6-1.04q-.5-.87.16-1.6l.58-.65q.34-.38.34-.93v-.46q0-.55-.34-.93l-.58-.65q-.66-.73-.16-1.6l.6-1.04q.5-.87 1.48-.65l.85.18q.51.12.96-.14l.72-.42q.49-.27.63-.73l.28-.84Q8.4 2 9.4 2Z" />
+    <circle cx="10" cy="10" r="2.78" />
   </>
 );
 export const Monitor = icon(
   "Monitor",
   <>
-    <rect x="2.05" y="3" width="15.9" height="11" rx="2.7" />
-    <path d="M10 14v3.3m-3.5 0h7" />
+    <rect x="2.05" y="3" width="15.9" height="11" rx="3.2" />
+    <path d="M10 14v3.2m-3.8 0h7.6" />
   </>
 );
 export const Sun = icon(
   "Sun",
   <>
-    <circle cx="10" cy="10" r="3.85" />
+    <circle cx="10" cy="10" r="3.7" />
     <path d="M10 1.8v1.55m0 13.3v1.55M1.8 10h1.55m13.3 0h1.55M4.2 4.2l1.1 1.1m9.4 9.4 1.1 1.1M4.2 15.8l1.1-1.1m9.4-9.4 1.1-1.1" />
   </>
 );
 export const Moon = icon(
   "Moon",
-  <path d="M8.55 2.65a7.47 7.47 0 1 0 8.8 8.8 6.95 6.95 0 0 1-8.8-8.8Z" />
+  <path d="M8.15 2.68a7.53 7.53 0 1 0 9.17 9.17A7.3 7.3 0 0 1 8.15 2.68Z" />
 );
 export const Palette = icon(
   "Palette",
   <>
-    <path d="M10.2 2.4c4.35 0 7.45 2.97 7.45 6.35 0 2.4-1.75 3.65-4.05 3.65h-1.1c-1.55 0-2.05 1.25-1.32 2.56.87 1.54-.04 2.64-1.95 2.64C5.4 17.6 2.35 14.28 2.35 10c0-4.1 3.4-7.6 7.85-7.6Z" />
-    <path strokeWidth="2" d="M5.95 10.12h.04m1.78-3.48h.04m3.85-.43h.04m2.62 2.7h.04" />
+    <path d="M2.6 4.9q0-2.15 2.15-2.15h2.1Q9 2.75 9 4.9v9.15a3.2 3.2 0 0 1-6.4 0ZM9 7.45l3.05-3.05q1.5-1.5 2.95 0l1.2 1.2q1.5 1.5 0 3L8.1 16.3M6 17.25h9.4q2.1 0 2.1-2.1v-2q0-1.95-1.65-2.1h-2.1" />
+    <path d="M2.85 7.1h5.9" strokeWidth="1.4" />
+    <circle cx="5.8" cy="14" r="1" stroke="none" fill="currentColor" />
   </>
 );
 
 const ring = <circle cx="10" cy="10" r="7.55" />;
-const attention = <path strokeWidth="1.85" d="M10 6.5v4.1m0 3.05v.05" />;
+export const Contrast = icon(
+  "Contrast",
+  <>
+    {ring}
+    <path d="M10 2.45a7.55 7.55 0 0 0 0 15.1Z" stroke="none" fill="currentColor" />
+  </>
+);
+const attention = <path strokeWidth="1.85" d="M10 6.1v4.35m0 3.45v.05" />;
 export const Info = icon(
   "Info",
   <>
     {ring}
-    <path d="M9.2 9.4h.92v4.15M10 6.3v.05" strokeWidth="1.85" />
+    <path d="M9.1 9.4h1.15v4.4M10 6.05v.1" strokeWidth="1.85" />
   </>
 );
 export const AlertCircle = icon(
@@ -64,7 +76,7 @@ export const TriangleAlert = icon(
   "TriangleAlert",
   <>
     <path d="M8.5 3.8q1.5-2.6 3 0l6.3 10.9q1.25 2.25-1.4 2.25H3.6q-2.65 0-1.4-2.25Z" />
-    <path d="M10 8.2v3.4m0 2.54v.04" strokeWidth="1.75" />
+    <path d="M10 7.9v3.1m0 2.92v.04" strokeWidth="1.75" />
   </>
 );
 export const OctagonAlert = icon(

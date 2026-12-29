@@ -324,9 +324,9 @@ describe("SemanticInlineEditor", () => {
       <SemanticInlineEditor
         source="/head"
         onSourceChange={vi.fn()}
-        slashListboxId="block-1-slash"
-        slashMenuOpen
-        slashActiveOptionId="block-1-slash-heading-2"
+        listboxId="block-1-slash"
+        menuOpen
+        activeOptionId="block-1-slash-heading-2"
       />
     );
     const editor = screen.getByRole("textbox", { name: "Markdown block" });
@@ -341,8 +341,8 @@ describe("SemanticInlineEditor", () => {
       <SemanticInlineEditor
         source="text"
         onSourceChange={vi.fn()}
-        slashListboxId="block-1-slash"
-        slashActiveOptionId="block-1-slash-heading-2"
+        listboxId="block-1-slash"
+        activeOptionId="block-1-slash-heading-2"
       />
     );
     const editor = screen.getByRole("textbox", { name: "Markdown block" });

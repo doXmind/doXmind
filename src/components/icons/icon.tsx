@@ -2,7 +2,7 @@ import type { ReactNode, SVGProps } from "react";
 
 export type IconProps = Omit<SVGProps<SVGSVGElement>, "children" | "viewBox">;
 
-// A 20-unit master gives a 1.24 px stroke at the 16 px workspace size.
+// A 20-unit master gives a 1.32 px stroke at the 16 px workspace size.
 // Inline artwork inherits ink, including hover, active and high-contrast colors.
 export function icon(name: string, drawing: ReactNode) {
   function Glyph({ "aria-label": label, "aria-labelledby": labelledBy, ...props }: IconProps) {
@@ -14,7 +14,7 @@ export function icon(name: string, drawing: ReactNode) {
         viewBox="0 0 20 20"
         fill="none"
         stroke="currentColor"
-        strokeWidth={1.55}
+        strokeWidth={1.65}
         strokeLinecap="round"
         strokeLinejoin="round"
         focusable="false"

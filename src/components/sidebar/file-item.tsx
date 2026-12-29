@@ -529,6 +529,7 @@ export function FileItem({ file, depth = 0 }: FileItemProps) {
           edge per depth. */}
       <DocumentGlyph
         file={file}
+        active={isActive}
         className={cn("h-[18px] w-[18px] shrink-0", !isActive && "text-[var(--sidebar-icon)]")}
       />
 

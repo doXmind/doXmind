@@ -1,17 +1,19 @@
 "use client";
 
 import {
+  Check,
   ChevronRight,
   FileText,
   Info,
   Lightbulb,
-  Link as LinkIcon,
+  Link2,
   Loader2,
   MessageSquareWarning,
   OctagonAlert,
   TriangleAlert,
   type WorkspaceIcon,
 } from "@/components/icons";
+import { useLayoutStore } from "@/stores/layout-store";
 import { createPortal } from "react-dom";
 import {
   type ChangeEvent,
@@ -474,6 +476,7 @@ function MarkdownBlockRowView({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editorId = `native-block-editor-${block.id}`;
   const slashListboxId = `${editorId}-slash`;
+  const wikiListboxId = `${editorId}-wiki`;
   const descriptionId = NATIVE_BLOCK_SHORTCUTS_ID;
   const rawSource = editableMarkdownBlockSource(block.raw);
   const editingProjection = useMemo(() => createBlockEditingProjection(block), [block]);
@@ -616,6 +619,15 @@ function MarkdownBlockRowView({
   );
   // Stays open with zero matches so Enter cannot silently split the Block behind an open menu.
   const slashMenuOpen = slashStart !== null && dismissedSlashStart !== slashStart;
+  // Both menus leave the caret in the authoring surface, including in formatted paragraphs.
+  const listboxId = wikiMenuOpen ? wikiListboxId : slashListboxId;
+  const menuOpen = wikiMenuOpen || slashMenuOpen;
+  const activeOptionId =
+    wikiMenuOpen && wikiMatches[wikiIndex]
+      ? `${wikiListboxId}-${wikiIndex}`
+      : slashMenuOpen && slashCommands[slashIndex]
+        ? `${slashListboxId}-${slashCommands[slashIndex].id}`
+        : undefined;
   const activeListItem = listItemPreview(rawSource, block.kind, listOrdinal);
   // Parsed once per render and addressed by row and column, never held as state: a cell's offsets
   // shift as soon as an earlier cell grows by a character.
@@ -1021,6 +1033,12 @@ function MarkdownBlockRowView({
 
   useEffect(() => {
     if (!active || sourceOnly) setInlineSelection(null);
+    // The same row id may be reused on another Page. A draft and its
+    // selection belong to the editing session that opened the popover.
+    if (!active) {
+      linkEditorReturnRef.current = null;
+      setLinkEditor(null);
+    }
   }, [active, sourceOnly]);
 
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
@@ -1873,6 +1891,9 @@ function MarkdownBlockRowView({
                 <SemanticInlineEditor
                   id={editorId}
                   describedBy={descriptionId}
+                  listboxId={listboxId}
+                  menuOpen={menuOpen}
+                  activeOptionId={activeOptionId}
                   source={source}
                   selection={restoredSelection}
                   autoFocus={autoFocusEditor}
@@ -1925,19 +1946,9 @@ function MarkdownBlockRowView({
                   aria-label="Markdown block"
                   aria-describedby={descriptionId}
                   aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Meta+D Control+D Meta+Shift+Backspace Control+Shift+Backspace"
-                  // The slash panel never takes focus — the caret has to stay where the command
-                  // will be written — so without these the panel was inaudible: a screen reader
-                  // announced neither that it had opened nor which command the arrows were moving
-                  // over, because nothing on the focused element pointed at it. Deliberately no
-                  // `role="combobox"` and no `aria-expanded`: this surface is a real textarea whose
-                  // multi-line editing behaviour is the point, and the role does not support them.
                   aria-haspopup="listbox"
-                  aria-controls={slashMenuOpen ? slashListboxId : undefined}
-                  aria-activedescendant={
-                    slashMenuOpen && slashCommands[slashIndex]
-                      ? `${slashListboxId}-${slashCommands[slashIndex].id}`
-                      : undefined
-                  }
+                  aria-controls={menuOpen ? listboxId : undefined}
+                  aria-activedescendant={activeOptionId}
                   data-native-block-editor
                   className={`native-block-textarea block min-w-0 flex-1 resize-none overflow-hidden bg-transparent outline-none ${
                     sourceOnly ? "font-mono" : ""
@@ -2026,7 +2037,7 @@ function MarkdownBlockRowView({
                       onCommit={(url) => {
                         linkEditorReturnRef.current = null;
                         setLinkEditor(null);
-                        if (url.trim()) onEditLink?.(block.id, linkEditor.from, linkEditor.to, url);
+                        onEditLink?.(block.id, linkEditor.from, linkEditor.to, url);
                       }}
                     />
                   </div>,
@@ -2158,6 +2169,7 @@ function MarkdownBlockRowView({
               ? createPortal(
                   <div
                     ref={wikiListRef}
+                    id={wikiListboxId}
                     role="listbox"
                     aria-label="Wiki link targets"
                     // Same exemption as the slash panel: portalled onto `document.body`, so without
@@ -2176,6 +2188,7 @@ function MarkdownBlockRowView({
                     {wikiMatches.map((page, pageIndex) => (
                       <button
                         key={page.id}
+                        id={`${wikiListboxId}-${pageIndex}`}
                         type="button"
                         role="option"
                         tabIndex={-1}
@@ -2191,6 +2204,9 @@ function MarkdownBlockRowView({
                           }
                         }}
                       >
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
+                          <FileText className="h-4 w-4" aria-hidden="true" />
+                        </span>
                         <span className="min-w-0 flex-1 truncate text-sm">{page.name}</span>
                         {page.folder ? (
                           <span className="min-w-0 max-w-[45%] shrink truncate text-[11px] text-muted-foreground">
@@ -2604,15 +2620,17 @@ function LinkEditPopover({
 }) {
   const [draft, setDraft] = useState(url);
   const inputRef = useRef<HTMLInputElement>(null);
+  const canApply = draft.trim().length > 0;
+  const chinese = useLayoutStore((state) => state.locale === "zh");
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     inputRef.current?.select();
   }, []);
 
   return (
     <div
       role="group"
-      aria-label="Link destination"
+      aria-label={chinese ? "链接目标" : "Link destination"}
       style={{
         position: "fixed",
         top: position.top - 8,
@@ -2620,35 +2638,37 @@ function LinkEditPopover({
         transform: "translate(-50%, -100%)",
         zIndex: 50,
       }}
-      className="flex h-9 items-center gap-1 rounded-[10px] bg-popover p-1 text-popover-foreground shadow-[0_20px_24px_rgba(25,25,25,0.05),0_5px_8px_rgba(25,25,25,0.027),0_0_0_1px_hsl(var(--border))]"
+      className="flex h-9 items-center gap-1 rounded-[10px] bg-popover p-1 text-popover-foreground shadow-[shadow:var(--popover-shadow)]"
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onCancel();
+        } else if (event.key === "Enter" && event.target === inputRef.current) {
+          event.preventDefault();
+          if (canApply) onCommit(draft);
+          else onCancel();
+        }
+      }}
     >
-      <LinkIcon className="ml-1 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <Link2 className="ml-1 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <input
         ref={inputRef}
-        aria-label="Link URL"
-        placeholder="Paste or type a link"
+        aria-label={chinese ? "链接地址" : "Link URL"}
+        placeholder={chinese ? "粘贴或输入链接" : "Paste or type a link"}
         value={draft}
         spellCheck={false}
         className="h-7 w-56 bg-transparent px-1 text-sm outline-none placeholder:text-muted-foreground/70"
         onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.key === "Enter") {
-            event.preventDefault();
-            onCommit(draft);
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            onCancel();
-          }
-        }}
       />
       <button
         type="button"
-        aria-label="Apply link"
-        className="flex h-7 items-center rounded-md px-2 text-xs font-medium transition-colors duration-[20ms] ease-in hover:bg-accent hover:text-accent-foreground"
+        aria-label={chinese ? "应用链接" : "Apply link"}
+        disabled={!canApply}
+        className="editor-control flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
         onClick={() => onCommit(draft)}
       >
-        Link
+        <Check className="h-4 w-4" aria-hidden="true" />
       </button>
     </div>
   );

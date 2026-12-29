@@ -1458,6 +1458,27 @@ describe("MarkdownBlockRuntime", () => {
     });
   });
 
+  it("replaces the outgoing body before paint while reusing unchanged rows", () => {
+    const phases: string[] = [];
+    const page = (id: string) => (
+      <Profiler
+        id="switch"
+        onRender={(_, phase) => {
+          if (screen.queryByText("Second")) phases.push(phase);
+        }}
+      >
+        <MarkdownBlockRuntime file={{ ...file, id, content: id + "\n\nCommon line" }} />
+      </Profiler>
+    );
+    const { rerender } = render(page("First"));
+    const common = screen.getByText("Common line");
+    rerender(page("Second"));
+    expect(screen.getByText("Common line")).toBe(common);
+    // A synchronous commit from a layout effect finishes before paint.
+    // Waiting for a passive effect here would be a separate "update".
+    expect(phases[0]).toBe("nested-update");
+  });
+
   it("replaces and clears the native outline session on Page switch and unmount", () => {
     const { rerender, unmount } = render(
       <MarkdownBlockRuntime file={{ ...file, content: "# Project\n\n## Next steps\n" }} />
@@ -1978,6 +1999,45 @@ describe("MarkdownBlockRuntime", () => {
       );
     }
   );
+
+  it("never inserts or saves a late image import against another Page's first Block", async () => {
+    const asset = deferred<{ path: string; mime: string }>();
+    const imageServices: MarkdownImageServices = {
+      read: vi.fn(async () => ({
+        path: "assets/diagram.png",
+        mime: "image/png",
+        base64: "iVBORw0KGgo=",
+      })),
+      import: vi.fn(() => asset.promise),
+    };
+    useFileStore.setState({ rootPath: "/workspace" });
+    const first = { ...file, name: "Before.md" };
+    const { rerender } = render(
+      <MarkdownBlockRuntime file={first} imageServices={imageServices} />
+    );
+    fireEvent.click(screen.getByText("Hello"));
+    const raster = {
+      name: "diagram.png",
+      type: "image/png",
+      size: 8,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    };
+    await act(async () => {
+      fireEvent.paste(screen.getByLabelText("Markdown block"), {
+        clipboardData: { files: [raster], getData: () => "" },
+      });
+    });
+    expect(imageServices.import).toHaveBeenCalledOnce();
+    const next = { ...file, name: "After.md", id: "page-2", content: "Another Page\n" };
+    rerender(<MarkdownBlockRuntime file={next} imageServices={imageServices} />);
+    await act(async () => {
+      asset.resolve({ path: "assets/diagram.png", mime: "image/png" });
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(updateFile).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().isDirty).toBe(false);
+    expect(screen.getByText("Another Page")).toBeInTheDocument();
+  });
 
   it("pastes mixed line endings as exact CRLF Blocks and keeps one undo checkpoint", async () => {
     const original = "Alpha tail\r\n\r\nKeep\r\n";
@@ -2860,6 +2920,99 @@ describe("MarkdownBlockRuntime", () => {
       "page-1",
       expect.objectContaining({ content: "First\n\nSecond\n" })
     );
+  });
+
+  it.each(["commit", "cancel"])(
+    "keeps an IME candidate on its Page when a cold read finishes (%s)",
+    async (outcome) => {
+      const previous = useFileStore.getState();
+      const read = deferred<unknown>();
+      const next: FileItem = {
+        ...file,
+        id: "page-2",
+        name: "Next.md",
+        content: "",
+        documentType: "markdown",
+        storageHandle: { mode: "disk", id: "page-2", kind: "document", relPath: "Next.md" },
+      };
+      const invoke = vi.fn(() => read.promise);
+      vi.stubGlobal("__DOXMIND_DESKTOP__", {
+        platform: "macos",
+        invoke,
+        listen: () => () => {},
+        getPathForFile: () => null,
+      });
+      useFileStore.setState({
+        openTarget: "folder",
+        rootPath: "/work",
+        files: [file, next],
+        currentFileId: file.id,
+        loadedContentIds: new Set([file.id]),
+      });
+      function CurrentPage() {
+        const current = useFileStore((s) => s.files.find((item) => item.id === s.currentFileId));
+        return <MarkdownBlockRuntime file={current!} />;
+      }
+      const { unmount } = render(<CurrentPage />);
+      try {
+        fireEvent.click(screen.getByText("Hello"));
+        const field = screen.getByLabelText("Markdown block");
+        const switching = previous.requestCurrentFile(next.id);
+        fireEvent.compositionStart(field);
+        fireEvent.compositionUpdate(field, { data: "n" });
+        fireEvent.change(field, { target: { value: "Helloni" } });
+        await act(async () => {
+          read.resolve({ markdown: "Next\n", meta: { id: next.id } });
+          const switched = await switching;
+          expect(invoke).toHaveBeenCalledWith("doc_read", { root: "/work", path: "Next.md" });
+          expect(switched).toBe(false);
+        });
+        expect(field).toHaveValue("Helloni");
+        expect(useFileStore.getState().currentFileId).toBe(file.id);
+        await expect(useEditorRefStore.getState().saveAllEditors()).resolves.toBe(false);
+        expect(updateFile).not.toHaveBeenCalled();
+        if (outcome === "cancel") fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+        const settled = outcome === "commit" ? "Hello你" : "Hello";
+        fireEvent.compositionEnd(field, { target: { value: settled } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+          await expect(previous.requestCurrentFile(next.id)).resolves.toBe(true);
+        });
+        if (outcome === "commit") {
+          expect(updateFile).toHaveBeenCalledWith(file.id, { content: "Hello你\n" });
+        } else {
+          expect(updateFile).not.toHaveBeenCalled();
+        }
+        fireEvent.click(screen.getByText("Next"));
+        fireEvent.change(screen.getByLabelText("Markdown block"), { target: { value: "Next!" } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        expect(updateFile).toHaveBeenLastCalledWith(next.id, { content: "Next!\n" });
+      } finally {
+        unmount();
+        useFileStore.setState(previous);
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it("drops an explicitly discarded candidate before reusing a Block id on another Page", async () => {
+    const { rerender } = render(<MarkdownBlockRuntime file={file} />);
+    fireEvent.click(screen.getByText("Hello"));
+    const field = screen.getByLabelText("Markdown block");
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "Helloni" } });
+    useEditorRefStore.getState().discardPendingChanges?.();
+    rerender(<MarkdownBlockRuntime file={{ ...file, id: "page-2", content: "Next\n" }} />);
+    fireEvent.click(screen.getByText("Next"));
+    const next = screen.getByLabelText("Markdown block");
+    expect(next).toHaveValue("Next");
+    fireEvent.change(next, { target: { value: "Next!" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(updateFile).toHaveBeenCalledExactlyOnceWith("page-2", { content: "Next!\n" });
   });
 
   it("autosaves one settled value after an IME composition", async () => {

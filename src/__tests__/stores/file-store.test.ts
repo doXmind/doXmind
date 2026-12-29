@@ -1108,6 +1108,60 @@ describe("useFileStore disk workspace", () => {
     expect(useFileStore.getState().currentFileId).toBe("page-a");
   });
 
+  it("switches directly between loaded editors when a cold Page finishes its read", async () => {
+    const read = Promise.withResolvers<unknown>();
+    invokeMock.mockReturnValue(read.promise);
+    useFileStore.setState({
+      files: [markdownFile("page-a", "A.md"), markdownFile("page-b", "B.md")],
+      currentFileId: "page-a",
+      loadedContentIds: new Set(["page-a"]),
+    });
+    const coldSelections: string[] = [];
+    const stop = useFileStore.subscribe(({ currentFileId, loadedContentIds }) => {
+      if (currentFileId && !loadedContentIds.has(currentFileId)) coldSelections.push(currentFileId);
+    });
+    try {
+      const first = useFileStore.getState().requestCurrentFile("page-b");
+      const second = useFileStore.getState().requestCurrentFile("page-b");
+      await Promise.resolve();
+      expect(useFileStore.getState().currentFileId).toBe("page-a");
+      read.resolve({ markdown: "New body", meta: { id: "page-b" } });
+      await expect(Promise.all([first, second])).resolves.toEqual([false, true]);
+      expect(invokeMock).toHaveBeenCalledExactlyOnceWith("doc_read", {
+        root: "/workspace",
+        path: "B.md",
+      });
+      expect(coldSelections).toEqual([]);
+      expect(useFileStore.getState().currentFileId).toBe("page-b");
+      expect(useFileStore.getState().getFile("page-b")?.content).toBe("New body");
+    } finally {
+      stop();
+    }
+  });
+
+  it("keeps the writer on their Page if they edit during a cold read", async () => {
+    const read = Promise.withResolvers<unknown>();
+    invokeMock.mockReturnValue(read.promise);
+    useFileStore.setState({
+      files: [markdownFile("page-a", "A.md"), markdownFile("page-b", "B.md")],
+      currentFileId: "page-a",
+      loadedContentIds: new Set(["page-a"]),
+    });
+    const switching = useFileStore.getState().requestCurrentFile("page-b");
+    useEditorRefStore.getState().registerEditor("writer", {
+      fileId: "page-a",
+      hasPendingChanges: () => true,
+      requestSave: vi.fn(),
+      requestUndo: vi.fn(),
+      requestRedo: vi.fn(),
+      requestFoldAll: vi.fn(),
+      discardPendingChanges: vi.fn(),
+    });
+    read.resolve({ markdown: "New body", meta: { id: "page-b" } });
+    await expect(switching).resolves.toBe(false);
+    expect(useFileStore.getState().currentFileId).toBe("page-a");
+  });
+
   it("checks disk but publishes only the navigation for an unchanged cached Page", async () => {
     useFileStore.setState({
       files: [markdownFile("page-a", "A.md"), markdownFile("doc-1", "Doc.md")],

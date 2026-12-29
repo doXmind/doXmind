@@ -28,6 +28,16 @@ const {
 const fs = require("node:fs");
 const path = require("node:path");
 
+// Chromium's advertising Topics store schedules BEST_EFFORT work that can
+// block shutdown on macOS. This local workspace never needs the store. Opt
+// out before the first session starts and leave other background tasks alone.
+if (process.platform === "darwin") {
+  const disabled = app.commandLine.getSwitchValue("disable-features").split(",").filter(Boolean);
+  if (!disabled.includes("BrowsingTopics")) {
+    app.commandLine.appendSwitch("disable-features", [...disabled, "BrowsingTopics"].join(","));
+  }
+}
+
 const { startStaticServer } = require("./static-server");
 const { createNativeWorkspaceDispatcher, isNativeWorkspaceCommand } = require("./native-workspace");
 const {

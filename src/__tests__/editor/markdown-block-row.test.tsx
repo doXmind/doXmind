@@ -677,6 +677,30 @@ describe("MarkdownBlockRow semantic previews", () => {
     });
   });
 
+  it.each(["See [[Road", "**See** [[Road"])(
+    "keeps the caret on the editor and identifies the highlighted Page in %s",
+    (markdown) => {
+      renderWikiRow(markdown);
+      const editor = screen.getByRole("textbox", { name: "Markdown block" });
+      const menu = screen.getByRole("listbox", { name: "Wiki link targets" });
+      const options = screen.getAllByRole("option");
+      options[1].scrollIntoView = vi.fn();
+      expect(menu.id).toBeTruthy();
+      expect(editor).toHaveAttribute("aria-controls", menu.id);
+      expect(options[0].querySelector('[data-glyph="FileText"]')).toHaveAttribute(
+        "aria-hidden",
+        "true"
+      );
+      expect(editor).toHaveAttribute("aria-activedescendant", options[0].id);
+      fireEvent.keyDown(editor, { key: "ArrowDown" });
+      expect(editor).toHaveAttribute("aria-activedescendant", options[1].id);
+      expect(options[1]).toHaveAttribute("aria-selected", "true");
+      fireEvent.keyDown(editor, { key: "Escape" });
+      expect(editor).not.toHaveAttribute("aria-controls");
+      expect(editor).not.toHaveAttribute("aria-activedescendant");
+    }
+  );
+
   it("writes the path when a bare name would be ambiguous", () => {
     const { block, onInsertWikiLink } = renderWikiRow("[[Road");
 
@@ -796,25 +820,27 @@ describe("MarkdownBlockRow semantic previews", () => {
     expect(onRunSlashCommand).toHaveBeenCalledWith(block.id, expectedId, expectedRun);
   });
 
-  it("points the focused editor at the open slash menu and tracks the highlighted command", () => {
-    const [block] = MarkdownBlockDocument.fromMarkdown("/\n").getSnapshot().blocks;
-    render(
-      <MarkdownBlockRow block={block} active {...slashHandlers()} onRunSlashCommand={vi.fn()} />
-    );
+  it.each(["/\n", "**See** /\n"])(
+    "points the focused editor at the highlighted slash command in %s",
+    (source) => {
+      const [block] = MarkdownBlockDocument.fromMarkdown(source).getSnapshot().blocks;
+      render(
+        <MarkdownBlockRow block={block} active {...slashHandlers()} onRunSlashCommand={vi.fn()} />
+      );
 
-    // jsdom implements no scrolling, and moving the highlight scrolls it into view.
-    Element.prototype.scrollIntoView = vi.fn();
-    const editor = screen.getByRole("textbox", { name: "Markdown block" });
-    const listbox = screen.getByRole("listbox", { name: "Block commands" });
-    const options = screen.getAllByRole("option");
-    expect(editor).toHaveAttribute("aria-haspopup", "listbox");
-    expect(editor).toHaveAttribute("aria-controls", listbox.id);
-    expect(editor).toHaveAttribute("aria-activedescendant", options[0].id);
+      const editor = screen.getByRole("textbox", { name: "Markdown block" });
+      const listbox = screen.getByRole("listbox", { name: "Block commands" });
+      const options = screen.getAllByRole("option");
+      options[1].scrollIntoView = vi.fn();
+      expect(editor).toHaveAttribute("aria-haspopup", "listbox");
+      expect(editor).toHaveAttribute("aria-controls", listbox.id);
+      expect(editor).toHaveAttribute("aria-activedescendant", options[0].id);
 
-    // Focus never leaves the editor, so the moving highlight is only announceable through here.
-    fireEvent.keyDown(editor, { key: "ArrowDown" });
-    expect(editor).toHaveAttribute("aria-activedescendant", screen.getAllByRole("option")[1].id);
-  });
+      // Focus never leaves the editor, so the moving highlight is only announceable through here.
+      fireEvent.keyDown(editor, { key: "ArrowDown" });
+      expect(editor).toHaveAttribute("aria-activedescendant", screen.getAllByRole("option")[1].id);
+    }
+  );
 
   it.each(["and/or", "src/lib", "2026/07"])(
     "leaves %s typeable without opening the slash menu",
@@ -1189,6 +1215,60 @@ describe("MarkdownBlockRow semantic previews", () => {
     await user.type(field, "https://example.com{Enter}");
     expect(onEditLink).toHaveBeenCalledWith(block.id, 9, 13, "https://example.com");
     expect(screen.queryByRole("textbox", { name: "Link URL" })).not.toBeInTheDocument();
+  });
+
+  it("does not reopen a previous link draft when a row is reused in the next Page", () => {
+    const row = (source: string, active: boolean) => (
+      <MarkdownBlockRow
+        block={MarkdownBlockDocument.fromMarkdown(source).getSnapshot().blocks[0]}
+        active={active}
+        {...slashHandlers()}
+        onEditLink={vi.fn()}
+      />
+    );
+    const { rerender } = render(row("Read the docs", true));
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Markdown block" });
+    editor.setSelectionRange(9, 13);
+    fireEvent.keyDown(editor, { key: "k", metaKey: true });
+    fireEvent.change(screen.getByLabelText("Link URL"), { target: { value: "Page A.md" } });
+    rerender(row("See the plans", false));
+    rerender(row("See the plans", true));
+    expect(screen.queryByLabelText("Link URL")).toBeNull();
+  });
+
+  it("returns the selection without an edit when confirming an empty address", () => {
+    const [block] = MarkdownBlockDocument.fromMarkdown("Read the docs\n").getSnapshot().blocks;
+    const onEditLink = vi.fn();
+    render(<MarkdownBlockRow block={block} active {...slashHandlers()} onEditLink={onEditLink} />);
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Markdown block" });
+    editor.setSelectionRange(9, 13);
+    fireEvent.keyDown(editor, { key: "k", metaKey: true });
+    fireEvent.keyDown(screen.getByLabelText("Link URL"), { key: "Enter" });
+    expect(onEditLink).not.toHaveBeenCalled();
+    expect(editor).toHaveFocus();
+    expect([editor.selectionStart, editor.selectionEnd]).toEqual([9, 13]);
+  });
+
+  it("preserves a link draft through composition and returns from the confirmation control", () => {
+    const [block] = MarkdownBlockDocument.fromMarkdown("Read the docs\n").getSnapshot().blocks;
+    const onEditLink = vi.fn();
+    render(<MarkdownBlockRow block={block} active {...slashHandlers()} onEditLink={onEditLink} />);
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Markdown block" });
+    editor.setSelectionRange(9, 13);
+    fireEvent.keyDown(editor, { key: "k", metaKey: true });
+    const field = screen.getByLabelText("Link URL");
+    const apply = screen.getByRole("button", { name: "Apply link" });
+    expect(apply).toBeDisabled();
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "资料.md" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.compositionEnd(field);
+    expect(apply).toBeEnabled();
+    apply.focus();
+    fireEvent.keyDown(apply, { key: "Escape" });
+    expect(onEditLink).not.toHaveBeenCalled();
+    expect(editor).toHaveFocus();
+    expect([editor.selectionStart, editor.selectionEnd]).toEqual([9, 13]);
   });
 
   it("prefills the link editor from the link the selection sits inside", () => {

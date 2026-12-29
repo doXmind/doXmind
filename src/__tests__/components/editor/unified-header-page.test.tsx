@@ -81,6 +81,11 @@ describe("UnifiedHeader Page safety", () => {
       });
       renderHeader();
       const button = screen.getByRole("button", { name: "View references" });
+      expect(button.querySelector("svg")).toHaveAttribute("data-glyph", "References");
+      expect(screen.getByRole("tab", { selected: true }).querySelector("svg")).toHaveAttribute(
+        "data-glyph",
+        "FileTextSelected"
+      );
       expect(button).toHaveAttribute("aria-haspopup", "dialog");
       writing.focus();
       await user.click(button);

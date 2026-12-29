@@ -718,10 +718,9 @@ export function MarkdownBlockRuntime({
   );
 
   useEffect(() => {
-    // The document projection is reset in a later effect on Page switches.
-    // Do not relabel the previous Page's headings with the new Page id during
-    // that intervening commit.
-    if (fileIdRef.current !== file.id) return;
+    // A Page switch has already installed the next document before this
+    // effect runs. Never publish the previous snapshot under its new id.
+    if (snapshot !== documentRef.current.getSnapshot()) return;
     // One outline rail, one Page: the inactive pane would otherwise relabel it with its headings.
     if (!isActivePane) return;
     const published = usePageSessionStore.getState().outlineSession;
@@ -740,7 +739,15 @@ export function MarkdownBlockRuntime({
         : null,
       navigateTo: navigateToOutline,
     });
-  }, [activeBlockId, file.id, isActivePane, navigateToOutline, outlineHeadings, publishOutline]);
+  }, [
+    activeBlockId,
+    file.id,
+    isActivePane,
+    navigateToOutline,
+    outlineHeadings,
+    publishOutline,
+    snapshot,
+  ]);
 
   useEffect(
     () => () => {
@@ -950,7 +957,11 @@ export function MarkdownBlockRuntime({
           notify.error("Save the Page in a workspace before importing images");
           return;
         }
-        const initialBlock = documentRef.current
+        // Block ids repeat across Pages. Only the mounted document that accepted
+        // this paste/drop may receive its result, even after a round trip.
+        const owner = documentRef.current;
+        const isCurrent = () => runtimeRootRef.current !== null && documentRef.current === owner;
+        const initialBlock = owner
           .getSnapshot()
           .blocks.find((candidate) => candidate.id === blockId);
         if (!initialBlock) return;
@@ -966,10 +977,13 @@ export function MarkdownBlockRuntime({
               throw new Error("Local images must be between 1 byte and 20 MiB");
             }
             const bytes = new Uint8Array(await file.arrayBuffer());
+            if (!isCurrent()) return;
             const result = await imageServices.import(rootPath, { name: file.name, bytes });
+            if (!isCurrent()) return;
             const destination = markdownImageDestinationForPage(pagePath, result.path);
             imported.push(`![${markdownImageAlt(file.name)}](${destination})`);
           } catch (error) {
+            if (!isCurrent()) return;
             failure = error;
             break;
           }
@@ -1093,6 +1107,9 @@ export function MarkdownBlockRuntime({
   const redo = useCallback(() => stepHistory("redo"), [stepHistory]);
 
   const saveCurrentNow = useCallback(async () => {
+    // A live candidate only exists in the input. Saving the current Markdown
+    // must not authorize a tab switch or close that would discard it.
+    if (composingBlockIdRef.current !== null) return false;
     debouncedSave.cancel();
     if (!isTransient && externalMarkdownRef.current !== null) {
       // Still refused — writing here would silently pick a winner. What changes is that the refusal
@@ -1146,6 +1163,7 @@ export function MarkdownBlockRuntime({
       fileId: file.id,
       requestSave: saveCurrentNow,
       hasPendingChanges: () =>
+        composingBlockIdRef.current !== null ||
         pendingMarkdownRef.current.size > 0 ||
         externalMarkdownRef.current !== null ||
         documentRef.current.getSnapshot().markdown !== lastSavedMarkdownRef.current,
@@ -1179,7 +1197,9 @@ export function MarkdownBlockRuntime({
     return () => window.removeEventListener("keydown", handleSave);
   }, [saveCurrentNow, isActiveEditor]);
 
-  useEffect(() => {
+  // The same editor hosts successive Pages. Replace its body before the
+  // browser can paint the new tab over the last Page's editable rows.
+  useLayoutEffect(() => {
     const markdown = file.content;
     if (fileIdRef.current === file.id) {
       if (
@@ -1226,6 +1246,8 @@ export function MarkdownBlockRuntime({
 
     debouncedSave.flush();
     discardRequestedRef.current = false;
+    composingBlockIdRef.current = null;
+    compositionHasHistoryRef.current = false;
     conflictGenerationRef.current += 1;
     documentRef.current = MarkdownBlockDocument.fromMarkdown(markdown);
     const next = documentRef.current.getSnapshot();
@@ -3074,6 +3096,9 @@ export function MarkdownBlockRuntime({
   const rows = snapshot.blocks.map((block, index) => {
     const unchanged = previous?.blocks[index]?.raw === block.raw;
     wordCounts.push(unchanged ? previous.wordCounts[index] : countMarkdownWords(block.raw));
+    // An explicit discard can bypass compositionend. Detach just that row
+    // before the next Page can inherit its local candidate under the same id.
+    if (fileIdRef.current !== file.id && composingBlockIdRef.current === block.id) return null;
     if (reuseRows && unchanged) return previous.rows[index];
     // Unmounted, not hidden: row spacing is an adjacent-sibling rule, so a
     // `display: none` row would still separate the two rows around it.

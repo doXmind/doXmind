@@ -12,14 +12,20 @@ export const Bold = icon(
   />
 );
 
-export const Italic = icon("Italic", <path d="M9 4h6M5 16h6M12 4 8 16" />);
+export const Italic = icon(
+  "Italic",
+  <path d="M9.05 3.85h6.45M4.5 16.15h6.45M12.4 3.85l-4.8 12.3" />
+);
 
 export const Strikethrough = icon(
   "Strikethrough",
   <path d="M13.85 5.45C12.1 2.8 5.9 3.2 5.9 6.55c0 4.35 8.2 2.2 8.2 6.7 0 3.7-6.9 4.15-8.45 1.15M3.4 10h13.2" />
 );
 
-export const Type = icon("Type", <path d="M4 6.35V4h12v2.35M10 4v12M7.6 16h4.8" />);
+export const Type = icon(
+  "Type",
+  <path d="M3.75 6.4V5.2q0-1.25 1.25-1.25h10q1.25 0 1.25 1.25v1.2M10 4v12.1m-2.35 0h4.7" />
+);
 
 export const Pilcrow = icon(
   "Pilcrow",
@@ -28,11 +34,17 @@ export const Pilcrow = icon(
 
 export const TextQuote = icon(
   "TextQuote",
-  <path d="M3.6 3.75v12.5M7.6 5.6h8.8M7.6 10h8.8M7.6 14.4h5.6" />
+  <path d="M3 3.35v13.3M7.55 5.35h9.5M7.55 10h9.5M7.55 14.65h5.65" />
 );
 
 function heading(name: string, numeral: string) {
-  return icon(name, <path d={`M3.4 4.5v11M9 4.5v11M3.4 10H9 ${numeral}`} />);
+  return icon(
+    name,
+    <>
+      <path d="M2.8 4.35v11.3M8.8 4.35v11.3M2.8 10h6" strokeWidth="1.85" />
+      <path d={numeral} strokeWidth="1.5" />
+    </>
+  );
 }
 
 export const Heading1 = heading("Heading1", "M12.85 9.95 15.1 8.4v7.1M13.35 15.5h3.3");
@@ -44,7 +56,7 @@ export const Heading3 = heading(
   "Heading3",
   "M12.6 8.45h3.85l-2.6 3h.65c2.9 0 2.85 4.15-.1 4.15-.95 0-1.65-.35-2.15-1"
 );
-export const Heading4 = heading("Heading4", "M15.1 8.4 12 13.15h4.75M15.55 11.2v4.3");
+export const Heading4 = heading("Heading4", "M14.95 8.3 11.9 13.25h5.35M15.95 11v4.6");
 export const Heading5 = heading(
   "Heading5",
   "M16.3 8.45h-3.5l-.4 3.1c2.15-1.15 4.2-.4 4.2 1.75 0 2.3-2.7 3.15-4.35 1.35"
@@ -62,7 +74,7 @@ export const List = icon(
       <circle cx="4" cy="10" r="1.2" />
       <circle cx="4" cy="14.8" r="1.2" />
     </g>
-    <path d="M7.65 5.2h8.9M7.65 10h8.9M7.65 14.8h8.9" />
+    <path d="M7.9 5.2h9M7.9 10h9M7.9 14.8h6.2" />
   </>
 );
 
@@ -73,7 +85,7 @@ export const ListChecks = icon(
 
 export const ListOrdered = icon(
   "ListOrdered",
-  <path d="M3.7 4.8 5.3 3.65v4.6M3.35 12.65c.55-1.95 4.3-1.15 2.55 1.15l-2.55 2.55h3.2M9.7 6.1h6.85M9.7 13.9h6.85" />
+  <path d="M3.25 4.65 4.95 3.5v4.8M2.85 12.55c.6-2.05 4.65-1.2 2.7 1.25l-2.7 2.7h3.5M9.55 6h7.65M9.55 14h7.65" />
 );
 
 export const Minus = icon("Minus", <path d="M3.7 10h12.6" />);
@@ -85,13 +97,13 @@ export const Code2 = icon(
   <path d="M6.25 6.55 3.3 10l2.95 3.45M13.75 6.55 16.7 10l-2.95 3.45M11.55 3.8l-3.1 12.4" />
 );
 
-const frame = <rect x="3.4" y="3.95" width="13.2" height="12.1" rx="1.85" />;
+const frame = <rect x="2.55" y="3.35" width="14.9" height="13.3" rx="3.15" />;
 
 export const Table = icon(
   "Table",
   <>
     {frame}
-    <path d="M3.4 7.9h13.2M3.4 12h13.2M8.45 7.9v8.15" />
+    <path d="M2.75 7.9h14.5M2.75 12.2h14.5M8.1 7.9v8.55" />
   </>
 );
 
@@ -100,7 +112,7 @@ export const Image = icon(
   <>
     {frame}
     <circle cx="7.15" cy="7.65" r="1.25" fill="currentColor" stroke="none" />
-    <path d="m3.4 13.8 3.35-3.1 2.15 1.8 3.85-4.15 3.85 4.05" />
+    <path d="m2.85 13.85 3.1-2.8q.88-.8 1.72 0l1.32 1.23 3.58-3.66q.9-.94 1.8.03l2.8 3.05" />
   </>
 );
 
@@ -147,5 +159,12 @@ export const Link = icon(
 
 export const Link2 = icon(
   "Link2",
-  <path d="M7.75 6.6H6.8a3.4 3.4 0 1 0 0 6.8h.95M12.25 6.6h.95a3.4 3.4 0 1 1 0 6.8h-.95M7.2 10h5.6" />
+  <path d="M7.9 5.95H6.3a4.05 4.05 0 1 0 0 8.1h1.6m4.2-8.1h1.6a4.05 4.05 0 1 1 0 8.1h-1.6M6.85 10h6.3" />
+);
+
+// The paired brackets recall [[wiki links]] and keep References distinct
+// from inserting a regular URL in the formatting toolbar.
+export const References = icon(
+  "References",
+  <path d="M5 3.05h-.6q-2.1 0-2.1 2.1v9.7q0 2.1 2.1 2.1H5M8.45 5.85h-.4q-1.1 0-1.1 1.1v6.1q0 1.1 1.1 1.1h.4M11.55 5.85h.4q1.1 0 1.1 1.1v6.1q0 1.1-1.1 1.1h-.4M15 3.05h.6q2.1 0 2.1 2.1v9.7q0 2.1-2.1 2.1H15" />
 );
