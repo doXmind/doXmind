@@ -49,6 +49,8 @@ interface InPlaceCase {
    * Those kinds carry `hidden` alone, which is the assertion that actually guards them.
    */
   readonly rendered?: string;
+  /** Editing adds a source panel below the rendered figure. */
+  readonly sourcePanel?: boolean;
   /** Markdown that must never appear as visible text, in either state. */
   readonly hidden: readonly string[];
   /** Files the Block needs in the workspace to render at all. */
@@ -88,16 +90,15 @@ const CASES: readonly InPlaceCase[] = [
   {
     label: "equation",
     source: "$$\nE = mc^2\n$$",
-    rendered: ".katex, [data-testid='rendered-math'], [data-testid='block-math']",
+    rendered: ".katex",
+    sourcePanel: true,
     hidden: ["$$"],
   },
   {
-    // `revealsAnAdditionalSurface` below has named "mermaid" since it was written, but no case
-    // carried that label — here or in `KIND_FIXTURES` — so the branch was dead and the one kind
-    // besides `equation` that grows on activation was never exercised by this file.
     label: "mermaid",
     source: "```mermaid\ngraph TD;\n  A-->B;\n```",
-    rendered: "[data-testid='mermaid-block'], .mermaid, svg",
+    rendered: "[data-mermaid-screen-preview] img",
+    sourcePanel: true,
     hidden: ["```"],
   },
   {
@@ -423,88 +424,48 @@ for (const testCase of CASES) {
     });
   }
 
-  /*
-   * Two kinds are exempt, and the exemption is the finding rather than a concession.
-   *
-   * An equation and a Mermaid diagram are the only kinds whose editing surface is ADDITIONAL: every
-   * other kind swaps one surface for another of the same size, so a resize there is a bug. These two
-   * reveal a source field that did not exist while reading, and it has to go somewhere. Out of flow
-   * inside the row it was painted over — each row carries `contain: layout style`, so its z-index
-   * never applied outside the row and the following rows drew through it; measured, a one-line
-   * equation's panel hung 34.8px past its row with 87% of the next paragraph over it, and a
-   * twelve-line one hung 188.8px past, over five whole Blocks. Portalled to the body it paints
-   * correctly, but the editing surface then lives outside its own row, which the caret mapping, the
-   * focus restoration and six lookups in this harness all assume it does not.
-   *
-   * So it grows the row: 56.8px for a one-line equation, capped at eight rows. The figure itself
-   * does not move — only what follows it does.
-   */
-  // By label: `blockKind` is only set on the cases that need it for other assertions, and neither of
-  // these two carries one.
-  const revealsAnAdditionalSurface = testCase.label === "equation" || testCase.label === "mermaid";
-
-  test(`${testCase.label}: activation does not change its height`, async ({ page }) => {
-    test.skip(revealsAnAdditionalSurface, "grows by its source panel; see the comment above");
+  const heightRule = testCase.sourcePanel
+    ? "activation grows the Block only by its own source panel"
+    : "activation does not change its height";
+  test(`${testCase.label}: ${heightRule}`, async ({ page }) => {
     await openPage(page, "InPlace", `Lead paragraph.\n\n${testCase.source}\n`, testCase.assets);
     const row = rows(page).nth(1);
-
     await clickAway(page);
-    // Settled, so an equation still typesetting is not mistaken for activation resizing the Block.
+
+    // The Mermaid wrapper is already visible while it still contains a short source fallback.
+    // Measure the decoded screen image or typeset math before charging any growth to the panel.
+    const figure = testCase.sourcePanel ? row.locator(rendered!).first() : null;
+    if (figure) {
+      await expect(figure).toBeVisible();
+      await figure.evaluate(async (node) => {
+        if (node instanceof HTMLImageElement) await node.decode();
+        await document.fonts.ready;
+      });
+    }
     const before = await settledHeight(row);
+    const resting = await figure?.boundingBox();
     await activate(row);
-    const after = (await row.boundingBox())?.height ?? 0;
 
-    // Anything an editing surface adds is either present in both states or out of flow. Every
-    // version of this that mounted controls only while active grew the Block under the pointer.
-    expect(
-      Math.abs(after - before),
-      `activating a ${testCase.label} changed its height`
-    ).toBeLessThanOrEqual(1);
-  });
+    if (figure) {
+      const panel = row.locator("[data-figure-source-panel]");
+      await expect(panel).toBeVisible();
+      await expect(figure).toBeVisible();
+      const growth = (await settledHeight(row)) - before;
+      const rowBox = (await row.boundingBox())!;
+      const panelBox = (await panel.boundingBox())!;
+      const editing = (await figure.boundingBox())!;
 
-  test(`${testCase.label}: activation grows the Block only by its own source panel`, async ({
-    page,
-  }) => {
-    test.skip(!revealsAnAdditionalSurface, "only the source-projected kinds add a surface");
-    await openPage(page, "InPlace", `Lead paragraph.\n\n${testCase.source}\n`, testCase.assets);
-    const row = rows(page).nth(1);
-
-    await clickAway(page);
-    // Wait for the figure itself, not just for the row to look still. A Mermaid diagram renders
-    // asynchronously and sizes itself from font metrics, so a row that has settled is not
-    // necessarily a row that has drawn: on CI this read `before` against an undrawn row and then
-    // charged the diagram's own 111px to the source panel.
-    // `rendered` is optional on the text cases; both kinds that reach here carry one.
-    if (testCase.rendered) await expect(row.locator(testCase.rendered).first()).toBeVisible();
-    const before = await settledHeight(row);
-
-    await activate(row);
-    const panel = row.locator("[data-figure-source-panel]");
-    await expect(panel).toBeVisible();
-    // Settled on both sides for the same reason: a raw read here races the panel's own layout.
-    const after = await settledHeight(row);
-
-    // The growth is exactly the panel, nothing else moved or reflowed around it.
-    const panelHeight = (await panel.boundingBox())?.height ?? 0;
-    expect(after - before, "the row grew by something other than its panel").toBeGreaterThan(0);
-
-    // Asserted for `equation` only, and that is a gap, not a preference.
-    //
-    // On Linux CI a Mermaid row grows by its panel *plus* 111.21875px — the same figure to five
-    // decimal places on two separate runs, so it is deterministic behaviour and not a settling race
-    // (waiting for the rendered figure and settling both reads changed nothing). It reproduces
-    // nowhere on macOS across repeated runs. 111px is about the height of the diagram this fixture
-    // draws, which points at the diagram re-laying out when the panel mounts — plausibly because
-    // Mermaid sizes itself from font metrics and the two platforms resolve the font differently.
-    // Unverified: closing it needs a Linux session, not another guess. The other three Mermaid
-    // assertions here — that it renders, that it never shows its Markdown, and that activation adds
-    // a surface at all — do hold on both platforms and are left running.
-    if (testCase.label === "mermaid") return;
-    expect(Math.abs(after - before - panelHeight)).toBeLessThanOrEqual(8);
-
-    // And it stays inside the row, which is the whole point of being in flow.
-    const rowBox = (await row.boundingBox())!;
-    const panelBox = (await panel.boundingBox())!;
-    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height + 1);
+      expect(growth).toBeGreaterThan(0);
+      expect(Math.abs(growth - panelBox.height)).toBeLessThanOrEqual(8);
+      expect(Math.abs(editing.height - resting!.height)).toBeLessThanOrEqual(1);
+      expect(Math.abs(editing.y - resting!.y)).toBeLessThanOrEqual(1);
+      expect(panelBox.y).toBeGreaterThanOrEqual(editing.y + editing.height - 1);
+      expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height + 1);
+      expect(panelBox.x).toBeGreaterThanOrEqual(rowBox.x - 1);
+      expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1);
+    } else {
+      const after = (await row.boundingBox())!.height;
+      expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+    }
   });
 }

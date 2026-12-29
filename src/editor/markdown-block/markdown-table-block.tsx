@@ -1,7 +1,14 @@
 "use client";
 
 import { GripHorizontal, GripVertical } from "@/components/icons";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
 import { projectMarkdownInline } from "@/editor/markdown-block/markdown-inline-projection";
 import { SemanticInlineEditor } from "@/editor/markdown-block/semantic-inline-editor";
@@ -63,8 +70,8 @@ export interface TableCellAddress {
 
 /** The active cell, plus where its caret should land when the editor mounts. */
 interface ActiveCell extends TableCellAddress {
-  /** `"start"`, `"end"`, or an offset into the cell's payload source. */
-  readonly caret: "start" | "end" | number | null;
+  /** Offsets refer to the cell's payload source. */
+  readonly caret: "start" | "end" | { anchor: number; head: number } | null;
 }
 
 /**
@@ -137,31 +144,28 @@ export function MarkdownTableBlock({
    */
   const [hovered, setHovered] = useState<{ row: number; column: number } | null>(null);
   const [openAxis, setOpenAxis] = useState<{ axis: "row" | "column"; index: number } | null>(null);
-  const pendingCellRef = useRef<TableCellAddress | null>(null);
-  const pendingCaretOffsetRef = useRef<ActiveCell["caret"]>(null);
+  const pendingCellRef = useRef<ActiveCell | null>(null);
 
   // A Block that is active must always own an editing surface: the runtime, the tests and the
   // caret-restore machinery all look for one. Landing on the first cell is the equivalent of a
   // paragraph taking a caret when it is activated with no click position.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editable) {
       setActive(null);
       return;
     }
     if (active !== null) return;
     const pending = pendingCellRef.current;
-    const caret = pendingCaretOffsetRef.current;
     pendingCellRef.current = null;
-    pendingCaretOffsetRef.current = null;
     // An ArrowUp out of the Block below enters at the bottom of the grid, the mirror of the first
     // cell an ArrowDown from above lands on. Landing on the header whichever way the caret arrived
     // is what made the whole grid unreachable from underneath: one press stepped over every body row
     // into row 0, and no further ArrowUp could get back down to them.
-    if (!pending && entry === -1) {
+    if (entry === -1) {
       setActive({ row: Math.max(geometry.rowCount - 1, 0), column: 0, caret: "end" });
       return;
     }
-    setActive({ row: pending?.row ?? 0, column: pending?.column ?? 0, caret });
+    setActive(entry === 1 || !pending ? { row: 0, column: 0, caret: null } : pending);
   }, [editable, active, entry, geometry.rowCount]);
 
   // An address outside the drawn grid is indistinguishable from having no editing surface: the row
@@ -205,13 +209,21 @@ export function MarkdownTableBlock({
     commit(source.slice(0, cell.from) + text + source.slice(cell.to));
   };
 
-  /**
-   * Record which cell a press landed on, and where in it.
-   *
-   * The offset is measured against the cell's *rendered* text and mapped back through the payload's
-   * own inline projection, so a press inside `**bold**` lands on the character shown rather than
-   * somewhere inside the delimiters that are not.
-   */
+  // Apply the same inline and escaped-pipe mapping to both ends of a selection.
+  const offsetAt = (cell: MarkdownTableCell, element: HTMLElement, event: PointerEvent) => {
+    const visible = visibleOffsetAtPoint(element, event.clientX, event.clientY);
+    if (visible === null) return null;
+    const text = source.slice(cell.from, cell.to);
+    const rendered = markdownTableCellText(text);
+    return markdownTableCellSourceOffset(
+      text,
+      projectMarkdownInline(rendered).visibleOffsetToSource(
+        Math.min(visible, rendered.length),
+        "forward"
+      )
+    );
+  };
+
   const pressCell = (
     event: PointerEvent,
     element: HTMLElement,
@@ -234,26 +246,14 @@ export function MarkdownTableBlock({
     event.preventDefault();
     // Nothing was pressed inside the cell that answered, so the end of its text is where the caret
     // belongs — the press was past the end of the row.
-    let caret: ActiveCell["caret"] = cell ? null : "end";
-    const visible = cell ? visibleOffsetAtPoint(element, event.clientX, event.clientY) : null;
-    if (visible !== null) {
-      const text = source.slice(pressed.from, pressed.to);
-      // Measured against the text as it is rendered — escaped pipes resolved — and mapped back to
-      // the source through both of the things that shorten it: the table's own escape, then the
-      // inline syntax the projection hides.
-      const rendered = markdownTableCellText(text);
-      caret = markdownTableCellSourceOffset(
-        text,
-        projectMarkdownInline(rendered).visibleOffsetToSource(
-          Math.min(visible, rendered.length),
-          "forward"
-        )
-      );
-    }
-    const target = { row: pressed.row, column: pressed.column };
-    pendingCellRef.current = target;
-    pendingCaretOffsetRef.current = caret;
-    if (editable) setActive({ ...target, caret });
+    const at = cell ? offsetAt(cell, element, event) : null;
+    const target: ActiveCell = {
+      row: pressed.row,
+      column: pressed.column,
+      caret: at !== null ? { anchor: at, head: at } : cell ? null : "end",
+    };
+    if (editable) setActive(target);
+    else pendingCellRef.current = target;
   };
 
   const moveTo = (row: number, column: number, caret: "start" | "end") => {
@@ -444,6 +444,16 @@ export function MarkdownTableBlock({
         // element selector, so a `text-sm` here applied to nothing today and would have silently
         // shrunk anything added to the table that is not a cell.
         className="w-full border-collapse text-left"
+        onPointerUp={(event) => {
+          // Capture a drag within one preview cell before the row activates on click.
+          const pending = pendingCellRef.current;
+          if (!pending?.caret || typeof pending.caret !== "object") return;
+          const cell = cellAt(pending.row, pending.column);
+          const element = (event.target as Element).closest<HTMLElement>("[data-table-cell]");
+          if (!cell || element?.dataset.tableCell !== String(cell.from)) return;
+          const head = offsetAt(cell, element, event.nativeEvent);
+          if (head !== null) pending.caret.head = head;
+        }}
         onPointerLeave={() => setHovered(null)}
       >
         <thead>
@@ -542,11 +552,7 @@ function cellSelection(
   const length = cell.to - cell.from;
   if (caret === "end") return { anchor: length, head: length };
   if (caret === "start") return { anchor: 0, head: 0 };
-  if (typeof caret === "number") {
-    const at = Math.max(0, Math.min(caret, length));
-    return { anchor: at, head: at };
-  }
-  return undefined;
+  return caret ?? undefined;
 }
 
 function sanitiseCellPayload(value: string): string {

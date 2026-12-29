@@ -539,7 +539,7 @@ function MarkdownBlockRowView({
   useImperativeHandle(caretReader, () => () => editorSelectionRef.current.head, []);
   const sourceLengthRef = useRef(source.length);
   sourceLengthRef.current = source.length;
-  const pendingClickOffsetRef = useRef<number | null>(null);
+  const contentPressRef = useRef<{ anchor: number; x: number; y: number } | null>(null);
   /** Where a press landed when it hit the row's own spacing rather than any child of it. */
   const rowPressRef = useRef<{ x: number; y: number } | null>(null);
   /**
@@ -1771,6 +1771,7 @@ function MarkdownBlockRowView({
           // clicking into the middle of a paragraph silently jumps to its end.
           // `> 0` rather than `!== 0`, so a synthesised event with no `button` still counts as
           // primary instead of being silently ignored.
+          contentPressRef.current = null;
           if (active || !block.editable || event.button > 0 || event.shiftKey) return;
           if ((event.target as HTMLElement | null)?.closest("a,button,input,label")) return;
           // A table renders as a grid, so a plain caret hit-test would land nowhere useful. Each
@@ -1778,19 +1779,17 @@ function MarkdownBlockRowView({
           const tableCell = (event.target as HTMLElement | null)?.closest<HTMLElement>(
             "[data-table-cell]"
           );
-          if (tableCell) {
-            pendingClickOffsetRef.current = Number(tableCell.dataset.tableCell);
-            return;
-          }
-          const offset = sourceOffsetAtPoint(
-            event.clientX,
-            event.clientY,
-            event.currentTarget,
-            source,
-            sourceOnly ? null : inlineProjection
-          );
-          if (offset === null) return;
-          pendingClickOffsetRef.current = offset;
+          const { clientX: x, clientY: y } = event;
+          const anchor = tableCell
+            ? Number(tableCell.dataset.tableCell)
+            : sourceOffsetAtPoint(
+                x,
+                y,
+                event.currentTarget,
+                source,
+                sourceOnly ? null : inlineProjection
+              );
+          if (anchor !== null) contentPressRef.current = { anchor, x, y };
         }}
         onClick={(event) => {
           // Inside the Block being edited, Shift+click is the browser's own "extend the text
@@ -1801,9 +1800,9 @@ function MarkdownBlockRowView({
             return;
           }
           if (!active && block.editable) {
-            const anchor = pendingClickOffsetRef.current;
-            pendingClickOffsetRef.current = null;
-            if (anchor === null) {
+            const press = contentPressRef.current;
+            contentPressRef.current = null;
+            if (!press) {
               pointerActivatedRef.current = true;
               onActivate(block.id);
               return;
@@ -1820,15 +1819,20 @@ function MarkdownBlockRowView({
             const fromTableCell = (event.target as HTMLElement | null)?.closest(
               "[data-table-cell]"
             );
-            const head = fromTableCell
-              ? anchor
-              : (sourceOffsetAtPoint(
-                  event.clientX,
-                  event.clientY,
-                  event.currentTarget,
-                  source,
-                  sourceOnly ? null : inlineProjection
-                ) ?? anchor);
+            // Chromium rounds click coordinates to CSS pixels. Hit-testing that rounded
+            // point can select a neighbouring glyph even when the pointer never moved.
+            const { anchor, x, y } = press;
+            const moved = Math.abs(event.clientX - x) >= 1 || Math.abs(event.clientY - y) >= 1;
+            const head =
+              moved && !fromTableCell
+                ? (sourceOffsetAtPoint(
+                    event.clientX,
+                    event.clientY,
+                    event.currentTarget,
+                    source,
+                    sourceOnly ? null : inlineProjection
+                  ) ?? anchor)
+                : anchor;
             pointerActivatedRef.current = true;
             onActivate(block.id, { anchor, head });
           }

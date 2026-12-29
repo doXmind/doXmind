@@ -104,6 +104,37 @@ function placeCaret(editor: HTMLElement, offset: number) {
   selection?.addRange(range);
 }
 
+describe("MarkdownBlockRow preview activation", () => {
+  it.each([
+    ["a rounded click", 24, 1],
+    ["a forward drag", 52, 4],
+    ["a backward drag", 8, 0],
+  ] as const)("preserves the press point for %s", (_, clientX, head) => {
+    const [block] = MarkdownBlockDocument.fromMarkdown("Alpha").getSnapshot().blocks;
+    const handlers = slashHandlers();
+    render(<MarkdownBlockRow block={block} active={false} {...handlers} />);
+    const preview = screen.getByText("Alpha");
+    // The glyph midpoint falls between pointerdown's 24.75 and click's rounded 24.
+    Object.defineProperty(document, "caretPositionFromPoint", {
+      configurable: true,
+      value: (x: number) => ({
+        offsetNode: preview.firstChild,
+        offset: x < 24.5 ? 0 : x < 50 ? 1 : 4,
+      }),
+    });
+    try {
+      fireEvent(
+        preview,
+        new MouseEvent("pointerdown", { bubbles: true, clientX: 24.75, clientY: 12.5 })
+      );
+      fireEvent.click(preview, { clientX, clientY: 12 });
+      expect(handlers.onActivate).toHaveBeenCalledExactlyOnceWith(block.id, { anchor: 1, head });
+    } finally {
+      Reflect.deleteProperty(document, "caretPositionFromPoint");
+    }
+  });
+});
+
 describe("MarkdownBlockRow IME", () => {
   it("replaces a selection beside emoji in long prose before allowing another split", () => {
     const before = "长段落中的文字。".repeat(512) + "👩🏽‍💻";
@@ -1316,7 +1347,7 @@ describe("MarkdownBlockRow semantic previews", () => {
     const [block] = MarkdownBlockDocument.fromMarkdown(
       "> [!WARNING] Careful\n> Body line.\n"
     ).getSnapshot().blocks;
-    const { container, rerender } = render(
+    const { rerender } = render(
       <MarkdownBlockRow block={block} active={false} {...slashHandlers()} />
     );
     expect(screen.getByTestId("callout-block").className).toContain("amber");

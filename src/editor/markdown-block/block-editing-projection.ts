@@ -56,7 +56,7 @@ export function createBlockEditingProjection(
     );
   }
 
-  if (!usesPayloadProjection(block.kind, editableSource)) {
+  if (!usesPayloadProjection(block.kind)) {
     return projectionFromParts(editableSource, "", sourceSuffix);
   }
 
@@ -273,7 +273,7 @@ function clampOffset(offset: number, length: number): number {
   return Math.min(length, Math.max(0, offset));
 }
 
-function usesPayloadProjection(kind: MarkdownBlockView["kind"], source: string): boolean {
+function usesPayloadProjection(kind: MarkdownBlockView["kind"]): boolean {
   if (kind === "paragraph" || kind === "heading") return true;
   if (kind === "bullet_list_item" || kind === "ordered_list_item" || kind === "task_list_item") {
     // Multi-line items included. A list marker is a prefix of the first line and nothing else, which

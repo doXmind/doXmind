@@ -1599,9 +1599,13 @@ function ensureDuplicateInsertionBoundary(
 // A heading can immediately precede prose. Keep a single authored line ending
 // only when the joined source still parses with a boundary at this offset.
 function hasSingleLineBoundary(left: MarkdownBlockSource, right: MarkdownBlockSource): boolean {
+  if (countLineEndings(splitBlockSource(left.raw).separator) !== 1) return false;
+  const [first] = scanMarkdownSource(left.raw + right.raw);
+  // Without its parent, a deeply nested item can look like indented code.
+  // That apparent boundary would let the following paragraph continue the list.
   return (
-    countLineEndings(splitBlockSource(left.raw).separator) === 1 &&
-    scanMarkdownSource(left.raw + right.raw)[0]?.to === left.raw.length
+    first?.to === left.raw.length &&
+    (!isListItemBlockKind(left.kind) || first.listDepth !== undefined)
   );
 }
 

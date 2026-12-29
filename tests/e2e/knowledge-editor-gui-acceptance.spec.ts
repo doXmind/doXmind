@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { activeSurfaceText } from "./block-ux/harness";
 
 const screenshotDir = join(process.cwd(), "test-results", "gui-acceptance");
 const runtimeFailures = new WeakMap<Page, string[]>();
@@ -89,7 +90,8 @@ test("filters and drives the Slash menu entirely from the keyboard", async ({ pa
 
 test("creates and reopens today's ordinary Markdown Daily Note", async ({ page }) => {
   const seedPath = join(workspaceDir, "Seed.md");
-  await writeFile(seedPath, pageFixture("seed-page", "Seed", "# Seed\n\nWorkspace seed.\n"));
+  const seedSource = pageFixture("seed-page", "Seed", "# Seed\n\nWorkspace seed.\n");
+  await writeFile(seedPath, seedSource);
 
   await page.goto(`/editor?folder=${encodeURIComponent(workspaceDir)}`, {
     waitUntil: "networkidle",
@@ -132,14 +134,24 @@ test("creates and reopens today's ordinary Markdown Daily Note", async ({ page }
 
   await page.locator('[data-drop-target-id="seed-page"]').click();
   await expect(page).toHaveTitle("Seed");
+  await page.getByText("Workspace seed.", { exact: true }).click();
+  const editor = page.locator("[data-native-block-editor]");
+  await expect(editor).toBeFocused();
+
+  // On the first open, the next keystroke must already belong to the palette.
+  // Waiting for the dialog or focusing its input first would hide a lost character.
   await page.keyboard.press("ControlOrMeta+p");
+  await page.keyboard.type("daily");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await expect(palette).toBeVisible();
-  await palette.getByLabel("Search commands").fill("daily");
+  await expect(palette.getByLabel("Search commands")).toBeFocused();
+  await expect(palette.getByLabel("Search commands")).toHaveValue("daily");
+  expect(await activeSurfaceText(page)).toBe("Workspace seed.");
   await palette.getByRole("option", { name: /Open today's Daily Note/ }).click();
   await expect(page).toHaveTitle(key);
   await expect(page.getByRole("heading", { name: key })).toBeVisible();
 
+  expect(await readFile(seedPath, "utf8")).toBe(seedSource);
   expect(await readFile(dailyPath, "utf8")).toBe(persistedSource);
   expect(await readdir(join(workspaceDir, "Daily Notes"))).toEqual([`${key}.md`]);
   await screenshot(page, "daily-note.png");

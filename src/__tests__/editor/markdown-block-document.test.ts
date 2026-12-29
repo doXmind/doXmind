@@ -776,6 +776,22 @@ describe("MarkdownBlockDocument", () => {
     expect(result.snapshot.blocks.map((block) => block.depth)).toEqual([0, 0, 1, 2]);
   });
 
+  it("keeps the paragraph after a moved subtree out of its last list item", () => {
+    const subtree = "- parent\n  - child\n    - grandchild\n";
+    const source = subtree + "- sibling\n\nAfter\n";
+    const page = MarkdownBlockDocument.fromMarkdown(source);
+    const { blocks } = page.getSnapshot();
+    const { snapshot } = page.apply({
+      type: "moveBlocks",
+      blockIds: blocks.slice(0, 3).map((block) => block.id),
+      beforeId: blocks[4].id,
+    });
+
+    expect(snapshot.markdown).toBe("- sibling\n" + subtree + "\nAfter\n");
+    expect(snapshot.blocks.map((block) => block.depth)).toEqual([0, 0, 1, 2, undefined]);
+    expect(page.undo().markdown).toBe(source);
+  });
+
   it("rejects a grouped move that cuts a list subtree", () => {
     const markdown = "- parent\n  - child\n- sibling\n";
     const document = MarkdownBlockDocument.fromMarkdown(markdown);
