@@ -69,6 +69,31 @@ legacy artifact family stayed byte-identical. It fails on any `pageerror` or
 renderer `console.error` and writes screenshots plus `report.json` under
 `test-results/electron-gui-acceptance/`.
 
+### Keyboard navigation and typing
+
+Run these commands after the static frontend build. To compare packaged builds,
+set `DOXMIND_TEST_APP` to each executable in turn. Both checks create their own
+profile and synthetic Markdown files.
+
+```bash
+npm run test:electron-navigation
+npm run --silent bench:electron-edit -- 300
+npm run --silent bench:electron-edit -- 1000
+```
+
+The navigation check alternates between two Pages 20 times, checks each caret,
+then filters references and lands at a link after an emoji in a CRLF document.
+It records keydown-to-focus timings and screenshots in `test-results/navigation/`
+and verifies the workspace is byte-identical on exit.
+
+The typing benchmark inserts one Chinese character at a time. The JSON includes
+all samples and excludes the first five from the summary. `raf` ends at the
+next animation frame callback. `frame` ends at the task queued by that callback.
+These measure renderer responsiveness, not physical display latency. The script
+also checks the final source, the last paragraph in a narrow window and full
+scroll height in print media. Alternate old/new and new/old runs on one machine
+without other test jobs. Keep each run's raw samples.
+
 ## Expansion Matrix
 
 Add scenarios to preflight when they cross multiple UI boundaries or represent a release-blocking happy path.
@@ -122,6 +147,7 @@ npm run dist:electron
 npm run electron:smoke
 npm run test:electron-gui
 npm run test:electron-continuity
+npm run test:electron-navigation
 ```
 
 The continuity suite uses two temporary folders and an isolated profile.
