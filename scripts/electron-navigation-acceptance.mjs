@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { _electron as electron, expect as playwrightExpect } from "@playwright/test";
+import { closeTestApp } from "./electron-acceptance-close.mjs";
 
 const expect = playwrightExpect.configure({ timeout: 8000 });
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "doxmind-navigation-")));
@@ -16,6 +17,9 @@ const b = "下周讨论范围与时间";
 const prefix = "周三🙂复盘依据 ";
 const original = "# 标题\r\n甲😀\r\n\r\n乙\r\n \t\r\n保留\r\n";
 const files = {
+  "Typesetting.md": Array.from({ length: 200 }, (_, i) => "校对第 " + (i + 1) + " 段。").join(
+    "\n\n"
+  ),
   "Reorder.md": "# Order\r\n前段\r\n\r\n末段",
   "Rich.md": "# Rich\r\n\r\n第一行\r\n前面 **中文🙂继续**，回到这里\r\n",
   "Replace.md": original,
@@ -350,10 +354,78 @@ try {
   await key(mod + "s");
   await expect.poll(readOrder).toBe(files["Reorder.md"]);
   console.log("PASS Drag a paragraph to the end and undo without adding a final newline");
-  const child = app.process();
-  await app.close();
+
+  // Inspect commits, not just the final state. The outgoing Page used to stay
+  // editable under the new tab while its exit animation ran.
+  await page.evaluate(() => {
+    const oldPage = document.querySelector("[data-native-markdown-document]");
+    const mismatches = [];
+    const watch = new MutationObserver(() => {
+      const current = document.querySelector('[data-sidebar-page][aria-current="page"]');
+      if (current && oldPage.isConnected && current.dataset.sidebarPage !== oldPage.dataset.fileId)
+        mismatches.push(current.textContent);
+    });
+    watch.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["aria-current"],
+    });
+    window.finishSwitchCheck = () => {
+      watch.disconnect();
+      return mismatches;
+    };
+  });
+  await sidebar.getByText("Typesetting", { exact: true }).click();
+  await expect(editor).toContainText("校对第 200 段。");
+  assert.deepEqual(await page.evaluate(() => window.finishSwitchCheck()), []);
+  console.log("PASS A cold long Page never exposes the previous editor under its tab");
+
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByText("Appearance", { exact: true }).focus();
+  await key("ArrowRight");
+  const menus = page.locator("[data-dropdown-portal]");
+  await expect(menus).toHaveCount(2);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 600));
+  await page.waitForFunction(() => window.innerWidth <= 900);
+  await expect
+    .poll(() =>
+      menus.evaluateAll(
+        (panels) =>
+          panels.length === 2 &&
+          panels.every((panel) => {
+            const rect = panel.getBoundingClientRect();
+            return (
+              rect.left >= 0 &&
+              rect.top >= 0 &&
+              rect.right <= innerWidth &&
+              rect.bottom <= innerHeight
+            );
+          })
+      )
+    )
+    .toBe(true);
+  await shot("narrow-menu");
+  const appearance = page.getByRole("menu", { name: "Appearance" });
+  const dark = appearance.getByRole("menuitemradio", { name: "doXmind Dark" });
+  await key("Home");
+  await key("ArrowDown");
+  await expect(dark).toBeFocused();
+  await key("Enter");
+  await expect(dark).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "doxmind-dark");
+  await key("Home");
+  await key("Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "doxmind");
+  console.log("PASS Compare light and dark themes by keyboard without reopening the menu");
+  await key("Escape");
+  await key("Escape");
+  await expect(menus).toHaveCount(0);
+  console.log("PASS Both menu levels stay in view when the window shrinks");
+
+  const instance = app;
   app = null;
-  assert.equal(child.exitCode, 0);
+  await closeTestApp(instance, page);
   assert.deepEqual(errors, []);
   assert.deepEqual((await fs.readdir(dir)).sort(), Object.keys(files).sort());
   for (const [name, body] of Object.entries(files))
@@ -366,6 +438,6 @@ try {
       .catch(() => {});
   throw error;
 } finally {
-  if (app) await app.close().catch(() => {});
+  if (app) await closeTestApp(app, page).catch(() => {});
   await fs.rm(root, { recursive: true, force: true });
 }

@@ -601,7 +601,10 @@ export function UnifiedHeader() {
                         <Palette className="mr-2 h-4 w-4" />
                         {tSettings("appearance")}
                       </DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className="w-[280px] p-3">
+                      <DropdownMenuSubContent
+                        aria-label={tSettings("appearance")}
+                        className="w-[280px] p-3"
+                      >
                         <ThemePickerPanel />
                       </DropdownMenuSubContent>
                     </DropdownMenuSub>

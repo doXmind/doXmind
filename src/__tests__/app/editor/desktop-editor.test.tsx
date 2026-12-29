@@ -18,7 +18,9 @@ vi.mock("@/components/welcome-screen", () => ({
 }));
 
 vi.mock("@/components/workspace/document-workspace", () => ({
-  DocumentWorkspace: () => <div data-testid="document-workspace" />,
+  DocumentWorkspace: ({ file }: { file: FileItem }) => (
+    <div data-testid="document-workspace">{file.name}</div>
+  ),
 }));
 
 vi.mock("@/components/workspace/workspace-home", () => ({
@@ -107,6 +109,31 @@ describe("DesktopEditor welcome shell", () => {
 
     expect(screen.queryByTestId("files-sidebar")).not.toBeInTheDocument();
     expect(screen.getByTestId("workspace-home")).toBeInTheDocument();
+  });
+
+  it("removes the outgoing Page immediately when switching to an unread Page", () => {
+    useFileStore.setState({
+      files: [{ id: "a", name: "A.md" } as FileItem, { id: "b", name: "B.md" } as FileItem],
+      currentFileId: "a",
+      loadedContentIds: new Set(["a"]),
+    });
+    render(<DesktopEditor />);
+    expect(screen.getByTestId("document-workspace")).toHaveTextContent("A.md");
+    act(() => useFileStore.setState({ currentFileId: "b" }));
+    expect(screen.queryByTestId("document-workspace")).not.toBeInTheDocument();
+    expect(screen.getByTestId("markdown-skeleton")).toHaveTextContent("B");
+  });
+
+  it("presents the loaded Page on the same commit, without waiting for the skeleton to exit", () => {
+    useFileStore.setState({
+      files: [{ id: "b", name: "B.md" } as FileItem],
+      currentFileId: "b",
+    });
+    render(<DesktopEditor />);
+    expect(screen.getByTestId("markdown-skeleton")).toHaveAttribute("aria-busy", "true");
+    act(() => useFileStore.setState({ loadedContentIds: new Set(["b"]) }));
+    expect(screen.queryByTestId("markdown-skeleton")).not.toBeInTheDocument();
+    expect(screen.getByTestId("document-workspace")).toHaveTextContent("B.md");
   });
 
   it("renders and navigates the current native Page outline", () => {

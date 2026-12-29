@@ -1108,6 +1108,28 @@ describe("useFileStore disk workspace", () => {
     expect(useFileStore.getState().currentFileId).toBe("page-a");
   });
 
+  it("checks disk but publishes only the navigation for an unchanged cached Page", async () => {
+    useFileStore.setState({
+      files: [markdownFile("page-a", "A.md"), markdownFile("doc-1", "Doc.md")],
+      currentFileId: "page-a",
+    });
+    mockRead();
+    await useFileStore.getState().loadFileContent("doc-1");
+    invokeMock.mockClear();
+    const updates: (string | null)[] = [];
+    const stop = useFileStore.subscribe((state) => updates.push(state.currentFileId));
+    try {
+      await expect(useFileStore.getState().requestCurrentFile("doc-1")).resolves.toBe(true);
+    } finally {
+      stop();
+    }
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("doc_read", {
+      root: "/workspace",
+      path: "Doc.md",
+    });
+    expect(updates).toEqual(["doc-1"]);
+  });
+
   it("refreshes a cached Page from disk before switching back to it", async () => {
     useFileStore.setState({
       files: [

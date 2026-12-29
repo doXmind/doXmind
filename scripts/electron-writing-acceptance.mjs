@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { _electron as electron, expect as playwrightExpect } from "@playwright/test";
+import { closeTestApp } from "./electron-acceptance-close.mjs";
 
 const expect = playwrightExpect.configure({ timeout: 8000 });
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "doxmind-writing-")));
@@ -68,10 +69,9 @@ async function start() {
   );
 }
 async function stop() {
-  const child = app.process();
-  await app.close();
+  const instance = app;
   app = null;
-  assert.equal(child.exitCode, 0);
+  await closeTestApp(instance, page);
   assert.deepEqual(errors, []);
   assert.deepEqual((await fs.readdir(dir)).sort(), Object.keys(files).sort());
   for (const [name, body] of Object.entries(files)) assert.equal(await read(name), body);
@@ -265,6 +265,6 @@ try {
   if (page && !page.isClosed()) await shot("failure").catch(() => {});
   throw error;
 } finally {
-  if (app) await app.close().catch(() => {});
+  if (app) await closeTestApp(app, page).catch(() => {});
   await fs.rm(root, { recursive: true, force: true });
 }

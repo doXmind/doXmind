@@ -1109,6 +1109,9 @@ export const useFileStore = create<FileState>()(
                     outlineUnchanged &&
                     handleIdUnchanged
                   ) {
+                    // Warm switches still check disk, but only the navigation needs to
+                    // wake every file row when the read changed nothing.
+                    if (state.loadedContentIds.has(fullFile.handle.id)) return state;
                     return {
                       loadedContentIds: new Set([...state.loadedContentIds, fullFile.handle.id]),
                     };

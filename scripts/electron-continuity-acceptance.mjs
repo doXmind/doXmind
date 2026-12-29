@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { _electron as electron, expect as playwrightExpect } from "@playwright/test";
+import { closeTestApp } from "./electron-acceptance-close.mjs";
 
 const expect = playwrightExpect.configure({ timeout: 15_000 });
 
@@ -46,24 +47,7 @@ async function start() {
 async function stop() {
   const instance = app;
   app = null;
-  const child = instance.process();
-  const started = Date.now();
-  let windowClosed = page.isClosed() ? started : null;
-  page.once("close", () => {
-    windowClosed = Date.now();
-    console.log("Window closed after", windowClosed - started, "ms");
-  });
-  // Keep the save handshake distinct from the OS tearing down the test process.
-  const timer = setTimeout(() => child.kill("SIGKILL"), 180_000);
-  try {
-    await instance.close();
-    console.log("Process exited after", Date.now() - started, "ms");
-    assert(windowClosed && windowClosed - started < 15_000, "The window failed to close promptly");
-    assert.equal(child.signalCode, null, "App did not exit normally");
-    assert.equal(child.exitCode, 0);
-  } finally {
-    clearTimeout(timer);
-  }
+  await closeTestApp(instance, page);
 }
 const text = (label) => page.getByText(label, { exact: true }).first();
 const button = (name) => page.getByRole("button", { name, exact: true });

@@ -134,6 +134,13 @@ describe("Command palette focus", () => {
       fireEvent.change(input, { target: { value: "backlinks" } });
       fireEvent.keyDown(input, { key: "Enter", isComposing: true });
       expect(close).not.toHaveBeenCalled();
+      fireEvent.compositionStart(input);
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "Escape" });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(close).not.toHaveBeenCalled();
+      expect(show).not.toHaveBeenCalled();
+      fireEvent.compositionEnd(input);
       fireEvent.keyDown(input, { key: "Enter" });
       expect(show).toHaveBeenCalledWith("plan");
       expect(close).toHaveBeenCalledOnce();

@@ -22,7 +22,6 @@ import { usePageSessionStore } from "@/stores/page-session-store";
 import { isMarkdownFile } from "@/lib/document-types";
 import { MINDLINES_WIDTH } from "@/lib/constants";
 import { MarkdownSkeleton } from "@/components/workspace/markdown-skeleton";
-import { AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 
 export function DesktopEditor() {
@@ -295,34 +294,13 @@ function EditorPane({
     <div className="relative flex h-full min-w-0 flex-col overflow-hidden">
       <ErrorBoundary>
         {file ? (
-          // Crossfade between the loading skeleton and the editor so a first open / file switch
-          // fades instead of snapping. `mode="wait"` keeps a single element in flow (no layout
-          // doubling); `initial={false}` skips animating the very first mount.
-          <AnimatePresence mode="wait" initial={false}>
-            {isLoaded ? (
-              <motion.div
-                key="document"
-                className="h-full"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-              >
-                <DocumentWorkspace file={file} reservedRightInset={reservedRightInset} />
-              </motion.div>
-            ) : (
-              <motion.div
-                key="skeleton"
-                className="h-full"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-              >
-                <MarkdownSkeleton file={{ name: file.name, outline: file.outline }} />
-              </motion.div>
-            )}
-          </AnimatePresence>
+          // The outgoing editor must stop accepting input as soon as the tab changes.
+          // Only the placeholder fades in. A ready Page never waits on its exit.
+          isLoaded ? (
+            <DocumentWorkspace file={file} reservedRightInset={reservedRightInset} />
+          ) : (
+            <MarkdownSkeleton file={{ name: file.name, outline: file.outline }} />
+          )
         ) : !isSynced && pendingFileId ? (
           <MarkdownSkeleton />
         ) : openTarget === "folder" ? (

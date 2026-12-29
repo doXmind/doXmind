@@ -87,6 +87,7 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = React.useState("");
   const [selectedIndex, setSelectedIndex] = React.useState(0);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const composing = React.useRef(false);
   const listRef = React.useRef<HTMLDivElement>(null);
 
   const files = useFileStore((s) => s.files);
@@ -258,7 +259,7 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
 
   // Handle keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
     // Tab can move focus to Close or a command. Let that button own Enter,
     // even if a different command is highlighted under the pointer.
     if (e.key !== "Escape" && e.target !== inputRef.current) return;
@@ -330,6 +331,15 @@ function CommandPaletteContent({ onClose }: { onClose: () => void }) {
             ref={inputRef}
             type="text"
             value={query}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={() => {
+              composing.current = false;
+            }}
+            onBlur={() => {
+              composing.current = false;
+            }}
             onChange={(e) => {
               setQuery(e.target.value);
               setSelectedIndex(0);
