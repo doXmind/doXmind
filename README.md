@@ -2,7 +2,7 @@
   <img src="docs/readme/banner-light.png" width="900" alt="doXmind — a fully local, Markdown-native editor" />
 </p>
 
-A fully local, Markdown-native editor. One Page is one `.md` file on your disk,
+An open-source, fully local Markdown editor. One Page is one `.md` file on your disk,
 and that file is the whole document — no database, no account, no cloud sync, no
 telemetry.
 
@@ -112,8 +112,10 @@ everywhere else.
 
 ## Project
 
-Licensed under [Apache-2.0](LICENSE). The doXmind name and logo are not covered
-by that licence — see [TRADEMARKS.md](TRADEMARKS.md).
+The desktop source code is licensed under [Apache-2.0](LICENSE). See the
+[project notice](NOTICE) and the separate [trademark policy](TRADEMARKS.md)
+for the doXmind name, logo and visual identity. Third-party components retain
+their own licenses.
 
 Contributions are welcome for bugs, documentation, tests and Markdown
 compatibility; see [CONTRIBUTING.md](CONTRIBUTING.md) for the product boundary

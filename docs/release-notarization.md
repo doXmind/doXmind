@@ -119,7 +119,7 @@ node scripts/verify-release-artifacts.mjs \
 
 Then perform the packaged-app, legacy recovery, automatic-update ZIP, and
 quarantined Finder-install gates against that download. Commit the checksum
-manifest with the exact `doXmind-app` source commit, signed artifact names, and
+manifest with the exact `doXmind/doXmind` source commit, signed artifact names, and
 validation evidence in the provenance PR.
 
 Any candidate re-upload, even under the same version and even when only one

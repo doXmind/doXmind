@@ -227,6 +227,15 @@ try {
   await page.waitForLoadState("domcontentloaded");
   await page.getByTestId("markdown-block-runtime").waitFor({ state: "visible" });
 
+  await check("ships the desktop license, notice and trademark policy outside the app archive", async () => {
+    const resources = await electronApp.evaluate(() => process.resourcesPath);
+    for (const name of ["LICENSE", "NOTICE", "TRADEMARKS.md"]) {
+      const expected = await fsp.readFile(path.join(REPO_ROOT, name));
+      const actual = await fsp.readFile(path.join(resources, name));
+      assert.ok(actual.equals(expected), `Packaged ${name} differs from the repository`);
+    }
+  });
+
   await check("uses the packaged app and isolated user-data directory", async () => {
     assert.ok(path.isAbsolute(executablePath));
     if (!options.app) assert.ok(executablePath.includes("dist-electron"), executablePath);

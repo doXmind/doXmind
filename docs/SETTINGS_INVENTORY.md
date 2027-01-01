@@ -189,21 +189,21 @@ sufficient for inspection.
 
 ## 6. About
 
-| Item               | Content                                                       | Status               |
-| ------------------ | ------------------------------------------------------------- | -------------------- |
-| Version            | `x.y.z`                                                       | `[done]`             |
-| Channel            | release channel                                               | `[done]`             |
-| Build              | build identifier                                              | `[done]`             |
-| Provided by        | publisher                                                     | `[done]`             |
-| Check for updates  | Button + status line; becomes "Restart to update" once staged | `[done]` `[desktop]` |
-| Privacy            | Modal — local-first, no sign-in/sync/telemetry/AI             | `[done]`             |
-| Acknowledgements   | Modal — third-party components                                | `[done]`             |
-| Platform           | macOS x.y / Windows / Linux                                   | `[new]`              |
-| Data directory     | `~/.doxmind` + Open in Finder + Copy path                     | `[new]`              |
-| Log directory      | + Open in Finder                                              | `[new]`              |
-| GitHub             | Link                                                          | `[new]`              |
-| Report an issue    | Link                                                          | `[new]`              |
-| Reset all settings | Button (with strong confirmation)                             | `[new]`              |
+| Item                  | Content                                                       | Status               |
+| --------------------- | ------------------------------------------------------------- | -------------------- |
+| Version               | `x.y.z`                                                       | `[done]`             |
+| Channel               | release channel                                               | `[done]`             |
+| Build                 | build identifier                                              | `[done]`             |
+| Provided by           | publisher                                                     | `[done]`             |
+| Check for updates     | Button + status line; becomes "Restart to update" once staged | `[done]` `[desktop]` |
+| Privacy               | Modal — local-first, no sign-in/sync/telemetry/AI             | `[done]`             |
+| Open source & notices | Desktop license, NOTICE, trademarks and third-party credits   | `[done]`             |
+| Platform              | macOS x.y / Windows / Linux                                   | `[new]`              |
+| Data directory        | `~/.doxmind` + Open in Finder + Copy path                     | `[new]`              |
+| Log directory         | + Open in Finder                                              | `[new]`              |
+| GitHub                | Desktop source in Open source & notices                       | `[done]`             |
+| Report an issue       | Link                                                          | `[new]`              |
+| Reset all settings    | Button (with strong confirmation)                             | `[new]`              |
 
 ---
 

@@ -103,7 +103,7 @@ function AboutModal({ panel, onClose }: { panel: AboutPanel | null; onClose: () 
     panel === "privacy"
       ? t("aboutPrivacyTitle")
       : panel === "acknowledgements"
-        ? t("aboutAcknowledgementsTitle")
+        ? t("aboutAcknowledgements")
         : "";
 
   return (
@@ -121,6 +121,24 @@ function AboutModal({ panel, onClose }: { panel: AboutPanel | null; onClose: () 
           <p>{t("aboutAcknowledgementsBody1")}</p>
           <p>{t("aboutAcknowledgementsBody2")}</p>
           <p>{t("aboutAcknowledgementsBody3")}</p>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border/60 pt-3">
+            {[
+              [t("aboutSourceCode"), ""],
+              ["Apache-2.0", "/blob/main/LICENSE"],
+              ["NOTICE", "/blob/main/NOTICE"],
+              [t("aboutTrademarkPolicy"), "/blob/main/TRADEMARKS.md"],
+            ].map(([label, path]) => (
+              <a
+                key={path}
+                className="text-foreground underline decoration-muted-foreground/50 underline-offset-4 hover:decoration-current"
+                href={`https://github.com/doXmind/doXmind${path}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {label}
+              </a>
+            ))}
+          </div>
         </div>
       )}
     </Modal>
