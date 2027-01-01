@@ -51,6 +51,10 @@ async function stop() {
 }
 const text = (label) => page.getByText(label, { exact: true }).first();
 const button = (name) => page.getByRole("button", { name, exact: true });
+const newPageAction = () =>
+  page
+    .getByRole("region", { name: "Quick actions" })
+    .getByRole("button", { name: "New page", exact: true });
 const editor = () => page.getByTestId("markdown-block-runtime");
 const snap = (name) => page.screenshot({ path: path.join(evidence, name + ".png"), scale: "css" });
 const read = () => fs.readFile(pagePath, "utf8");
@@ -175,7 +179,7 @@ try {
   await changeWorkspace();
   await button("Save").click();
   await page.getByRole("heading", { name: "Writing", exact: true }).waitFor();
-  await button("New page").waitFor();
+  await newPageAction().waitFor();
   assert.equal(await read(), saved);
   console.log("PASS save before replacing workspace");
   await button("Search").click();
@@ -199,7 +203,7 @@ try {
   await text("Writing").click();
   await button("Don't Save").click();
   await page.getByRole("heading", { name: "Writing", exact: true }).waitFor();
-  await button("New page").waitFor();
+  await newPageAction().waitFor();
   assert.equal(await read(), saved);
   console.log("PASS return to body line and explicitly discard next edit");
   await expect

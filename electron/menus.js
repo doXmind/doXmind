@@ -196,7 +196,7 @@ function buildAppMenu(deps) {
       submenu: [
         {
           label: "doXmind on GitHub",
-          click: () => emitToAll("menu://open-url", "https://github.com/doXmind"),
+          click: () => emitToFocused("menu://open-url", "https://github.com/doXmind/doXmind"),
         },
         {
           label: "Email Support",

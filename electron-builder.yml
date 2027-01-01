@@ -27,6 +27,11 @@ afterPack: electron/harden-info-plist.js
 # Notarize the signed .app before it is zipped (see electron/notarize.js).
 afterSign: electron/notarize.js
 
+extraResources:
+  - LICENSE
+  - NOTICE
+  - TRADEMARKS.md
+
 # The renderer is a static export (out/) served in-process; no production npm
 # dependency is required at runtime, so keep node_modules out of the asar.
 files:
