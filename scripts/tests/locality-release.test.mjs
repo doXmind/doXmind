@@ -47,7 +47,14 @@ test("desktop packages contain no Python or FastAPI runtime payload", async () =
     packagedFiles.some((entry) => /server|python|fastapi|src-tauri/i.test(entry)),
     false
   );
-  assert.doesNotMatch(electronBuilder, /^\s*(?:extraFiles|extraResources):/m);
+  // Only the three offline notices may be copied outside the app archive.
+  assert.doesNotMatch(electronBuilder, /^\s*extraFiles\s*:/m);
+  assert.deepEqual(
+    electronBuilder
+      .match(/^[ \t]*extraResources\s*:.*(?:\n(?:[ \t].*|$))*/gm)
+      ?.map((block) => block.trimEnd()),
+    ["extraResources:\n  - LICENSE\n  - NOTICE\n  - TRADEMARKS.md"]
+  );
   assert.match(electronBuilder, /^afterPack: electron\/harden-info-plist\.js$/m);
   assert.equal(
     Object.keys({ ...packageJson.dependencies, ...packageJson.devDependencies }).some((name) =>
@@ -87,7 +94,10 @@ test("Electron is the only packaged desktop runtime", async () => {
 
 test("renderer and main process use the Electron bridge directly", async () => {
   const files = (
-    await Promise.all([sourceFiles(path.join(repoRoot, "src")), sourceFiles(path.join(repoRoot, "electron"))])
+    await Promise.all([
+      sourceFiles(path.join(repoRoot, "src")),
+      sourceFiles(path.join(repoRoot, "electron")),
+    ])
   )
     .flat()
     .filter((file) => /\.(?:ts|tsx|js|css|json)$/.test(file))
